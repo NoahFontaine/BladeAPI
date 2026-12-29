@@ -15,12 +15,13 @@ def check_origin(name: str, value: str) -> str:
         url = urlsplit(origin)
         host_only = origin == f"{url.scheme}://{url.netloc}" and url.hostname and "@" not in url.netloc
         local = url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1")
-        url.port  # noqa: B018 (raises ValueError if it is not a number)
+        # Browsers leave a default port out of the Origin header, so it would never match.
+        default_port = url.port == {"https": 443, "http": 80}.get(url.scheme)
     except ValueError:
-        host_only = local = False
-    if not host_only or not (url.scheme == "https" or local):
+        host_only = local = default_port = False
+    if not host_only or default_port or not (url.scheme == "https" or local):
         raise RuntimeError(
-            f"{name} must look like https://your-app.onrender.com, without a path. "
+            f"{name} must look like https://your-app.onrender.com, without a path or default port. "
             "http:// is only allowed for localhost and 127.0.0.1"
         )
     return origin

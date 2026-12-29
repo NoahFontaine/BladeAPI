@@ -211,6 +211,8 @@ def test_wildcard_origin_refused():
         "https://a.example#x",
         "https://me@a.example",
         "https://a.example:port",
+        "https://a.example:443",
+        "http://localhost:80",
         "http://localhost.evil.example",
         "ftp://localhost",
     ],
@@ -221,7 +223,7 @@ def test_bad_addresses_refused(name, bad):
 
 
 def test_good_addresses():
-    origins = "https://A.example/,http://localhost:5173,http://127.0.0.1:80,https://b.example:8443"
+    origins = "https://A.example/,http://localhost:5173,http://127.0.0.1:8080,https://b.example:8443"
     settings = Settings.from_env(ENV | {"ALLOWED_ORIGINS": origins, "FRONTEND_URL": "https://a.example"})
     assert settings.allowed_origins[0] == settings.frontend_url == "https://a.example"
     assert len(settings.allowed_origins) == 4
