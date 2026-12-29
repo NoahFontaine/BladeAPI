@@ -127,6 +127,7 @@ FitnessConnection: `{provider, configured, connected, needs_reconnect, last_sync
 - `GET /fitness/connections` -> [FitnessConnection]
 - `POST /fitness/{provider}/connect` -> `{connect_url}`; `POST /fitness/{provider}/complete` `{code, state}`; `POST /fitness/{provider}/sync`;
   `DELETE /fitness/{provider}` -> 204. These behave like the calendar ones, including errors, waiting, state rules and automatic sync.
+  Automatic sync runs about hourly for the last 7 days and about daily for all 90, because WHOOP limits requests per app.
   The provider redirects to `{FRONTEND_URL}/fitness/callback/{provider}`. WHOOP wants a `state` of exactly 8 characters.
 - `PATCH /fitness/{provider}` `{shared}` -> FitnessConnection. **`shared` is false until the user turns it on.** WHOOP's terms require explicit opt-in.
   While false, the workouts appear only in the owner's `scope=me`, and nobody else can learn that they or the connection exist. Reconnecting keeps
@@ -134,7 +135,7 @@ FitnessConnection: `{provider, configured, connected, needs_reconnect, last_sync
 - Stored per workout: WHOOP's id, date, sport, activity name, duration and distance. Never heart rate, strain, energy or any other health data.
 - `date` is the start in the workout's own `timezone_offset`. `duration` is whole minutes, at least 1. `distance` is metres or null.
   `sport` is one of the app's (`Rowing Cycling Weights Running Walking OTHER`).
-- WHOOP's terms forbid permanent copies. So a sync replaces the copy of the last 90 days, a workout deleted in WHOOP disappears at the next sync,
+- WHOOP's terms forbid permanent copies. So a sync replaces the copy of the last 90 days, a workout deleted in WHOOP disappears within about a day,
   and the copy is deleted when 7 days pass without a successful sync (the connection stays, and the next sync brings it back).
   Disconnecting, or removal from the club, deletes everything and also revokes access at WHOOP as far as possible.
 - `GET /fitness/hidden-workouts` -> [`{id, provider, date, sport, activity_name, duration}`], the caller's own hidden ones that are still synced
