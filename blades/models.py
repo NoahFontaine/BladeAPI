@@ -67,6 +67,7 @@ class UserOut(BaseModel):
     email_verified: bool | None
     squad: Squad | None
     role: Role
+    member: bool
     photo_url: str | None
 
 

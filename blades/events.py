@@ -17,7 +17,7 @@ from pymongo.errors import BulkWriteError
 
 from .auth import DB, Config, CurrentUser, can_see_squad, resolve_scope
 from .config import Settings
-from .db import OWNED_USER, insert_once, object_id
+from .db import MEMBER, insert_once, object_id
 from .models import BUSY, EventCreate, EventIn, EventOut, ImportIn, ImportOut, Owner, Scope, parse_instant
 
 router = APIRouter(prefix="/events", tags=["events"])
@@ -65,9 +65,9 @@ async def list_events(
 
     match resolve_scope(user, scope, squad, settings):
         case "all", _:
-            owners = OWNED_USER
+            owners = MEMBER
         case "squad", squad:
-            owners = OWNED_USER | {"squad": squad}
+            owners = MEMBER | {"squad": squad}
         case _:
             owners = {"_id": user["_id"]}
     names = {owner["_id"]: owner["name"] async for owner in db.users.find(owners, {"name": 1})}
@@ -177,8 +177,8 @@ async def editable_event(event_id: str, user: dict, db: DB, settings: Settings) 
     if event is None:
         raise HTTPException(404, "Event not found")
     if event["user_id"] != user["_id"]:
-        owner = await db.users.find_one({"_id": event["user_id"]}, {"squad": 1})
-        if can_see_squad(user, owner and owner["squad"], settings):
+        owner = await db.users.find_one(MEMBER | {"_id": event["user_id"]}, {"squad": 1})
+        if owner and can_see_squad(user, owner["squad"], settings):
             raise HTTPException(403, "You can only change your own events")
         raise HTTPException(404, "Event not found")
     if event["source"] not in EDITABLE:

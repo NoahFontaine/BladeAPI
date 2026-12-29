@@ -65,7 +65,7 @@ def calendar():
 
 
 @pytest.fixture
-def client(settings, google, calendar):
+def client(settings, google, calendar, db):
     config = {f: getattr(settings, f) for f in settings.__dataclass_fields__} | {
         "frontend_url": "https://app.example",
         "google_client_id": "client-id",
@@ -76,6 +76,7 @@ def client(settings, google, calendar):
     app.state.verifier = TokenVerifier(PROJECT, transport=httpx.MockTransport(google))
     app.state.providers["google"].transport = httpx.MockTransport(calendar)
     with TestClient(app) as test_client:
+        test_client.db = db
         yield test_client
 
 

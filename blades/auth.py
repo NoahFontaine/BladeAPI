@@ -26,9 +26,7 @@ Config = Annotated[Settings, Depends(get_settings)]
 DB = Annotated[AsyncDatabase, Depends(get_db)]
 
 
-async def get_claims(
-    request: Request, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
-) -> dict:
+async def verify_token(request: Request, credentials: HTTPAuthorizationCredentials | None) -> dict:
     unauthorized = {"WWW-Authenticate": "Bearer"}
     if credentials is None:
         raise HTTPException(401, "Sign in first", unauthorized)
@@ -40,18 +38,58 @@ async def get_claims(
         raise HTTPException(503, "Sign-in cannot be checked right now, try again shortly") from None
 
 
-Claims = Annotated[dict, Depends(get_claims)]
+# Everything not named here is for club members only, including routes added later.
+PUBLIC = {("GET", "/"), ("GET", "/health")}
+BEFORE_PROFILE = {("PUT", "/me")}
+BEFORE_JOINING = {("GET", "/me"), ("PATCH", "/me"), ("POST", "/join")}
 
 
-async def get_current_user(claims: Claims, db: DB) -> dict:
+async def guard(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    db: DB,
+    settings: Config,
+) -> None:
+    """Runs before every route (see app.py) and fills request.state.claims and request.state.user."""
+    route = (request.method, request.scope["route"].path)
+    if route in PUBLIC:
+        return
+    claims = request.state.claims = await verify_token(request, credentials)
+    if route in BEFORE_PROFILE:
+        return
     user = await db.users.find_one({"firebase_uid": claims["sub"]})
     if user is None:
         raise HTTPException(404, "No profile yet, call PUT /me first")
     # The token is newer than what we stored at the last PUT /me.
-    return user | email_fields(claims)
+    user |= email_fields(claims)
+    if not user.get("member"):
+        if is_listed_coach(user, settings):  # listed or verified since the last PUT /me
+            await db.users.update_one({"_id": user["_id"]}, {"$set": {"member": True}})
+            user["member"] = True
+        elif route not in BEFORE_JOINING:
+            raise HTTPException(403, "Enter your club's invite code first")
+    request.state.user = user
 
 
+def get_claims(request: Request, _: Annotated[None, Depends(guard)]) -> dict:
+    return request.state.claims
+
+
+def get_current_user(request: Request, _: Annotated[None, Depends(guard)]) -> dict:
+    return request.state.user
+
+
+Claims = Annotated[dict, Depends(get_claims)]
 CurrentUser = Annotated[dict, Depends(get_current_user)]
+
+
+def require_coach(user: CurrentUser, settings: Config) -> dict:
+    if not is_coach(user, settings):
+        raise HTTPException(403, "Only coaches can do this")
+    return user
+
+
+Coach = Annotated[dict, Depends(require_coach)]
 
 
 def email_fields(claims: dict) -> dict:

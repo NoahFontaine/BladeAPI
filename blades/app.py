@@ -1,14 +1,15 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pymongo import AsyncMongoClient
 
-from . import calendars, events, users, workouts
+from . import calendars, club, events, users, workouts
+from .auth import guard
 from .config import Settings
 from .db import prepare_indexes
 from .providers import configured_providers
@@ -27,7 +28,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     # The interactive docs are public, so they are only served locally.
     docs = {} if settings.auth_emulator else {"docs_url": None, "redoc_url": None, "openapi_url": None}
-    app = FastAPI(title="BladeAPI", lifespan=lifespan, **docs)
+    app = FastAPI(title="BladeAPI", lifespan=lifespan, dependencies=[Depends(guard)], **docs)
     app.state.settings = settings
     app.state.verifier = TokenVerifier(settings.firebase_project_id, settings.auth_emulator)
     app.state.providers = configured_providers(settings)
@@ -41,6 +42,7 @@ def create_app(settings: Settings) -> FastAPI:
     )
     app.add_exception_handler(RequestValidationError, validation_error)
     app.include_router(users.router)
+    app.include_router(club.router)
     app.include_router(workouts.router)
     app.include_router(events.router)
     app.include_router(calendars.router)

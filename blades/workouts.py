@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from .auth import DB, Config, CurrentUser, can_see_squad, resolve_scope
-from .db import insert_once, object_id
+from .db import MEMBER, insert_once, object_id
 from .models import Owner, Scope, WorkoutIn, WorkoutOut
 
 router = APIRouter(prefix="/workouts", tags=["workouts"])
@@ -24,15 +24,15 @@ async def list_workouts(
 ) -> list[WorkoutOut]:
     match resolve_scope(user, scope, squad, settings):
         case "all", _:
-            query = {"user_id": {"$exists": True}}
+            owners, query = MEMBER, {}
         case "squad", squad:
-            query = {"user_id": {"$exists": True}, "squad": squad}
+            owners, query = MEMBER, {"squad": squad}
         case _:
-            query = {"user_id": user["_id"]}
+            owners, query = {"_id": user["_id"]}, {}
+    names = {owner["_id"]: owner["name"] async for owner in db.users.find(owners, {"name": 1})}
+    query["user_id"] = {"$in": list(names)}
     workouts = await db.workouts.find(query).sort([("date", -1), ("_id", -1)]).limit(limit).to_list()
-    owners = db.users.find({"_id": {"$in": list({w["user_id"] for w in workouts})}}, {"name": 1})
-    names = {owner["_id"]: owner["name"] async for owner in owners}
-    return [workout_out(w, names.get(w["user_id"], "Unknown")) for w in workouts]
+    return [workout_out(w, names[w["user_id"]]) for w in workouts]
 
 
 @router.post("", status_code=201)
@@ -50,7 +50,8 @@ async def delete_workout(workout_id: str, user: CurrentUser, db: DB, settings: C
     if workout is None:
         raise HTTPException(404, "Workout not found")
     if workout["user_id"] != user["_id"]:
-        if can_see_squad(user, workout["squad"], settings):
+        owner = await db.users.find_one(MEMBER | {"_id": workout["user_id"]})
+        if owner and can_see_squad(user, workout["squad"], settings):
             raise HTTPException(403, "You can only delete your own workouts")
         raise HTTPException(404, "Workout not found")
     await db.workouts.delete_one({"_id": workout["_id"]})

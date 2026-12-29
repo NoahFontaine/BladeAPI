@@ -6,6 +6,7 @@ from pymongo.errors import DuplicateKeyError
 
 # Records from before the login rewrite have no owner. They stay in the database but are never served.
 OWNED_USER = {"firebase_uid": {"$type": "string"}}
+MEMBER = OWNED_USER | {"member": True}
 
 
 async def prepare_indexes(db: AsyncDatabase) -> None:

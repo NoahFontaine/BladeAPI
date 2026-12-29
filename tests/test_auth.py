@@ -2,7 +2,7 @@ import time
 
 import jwt
 import pytest
-from conftest import KEY, OTHER_KEY, PROJECT, auth, make_token
+from conftest import KEY, OTHER_KEY, PROJECT, auth, make_token, routes, with_ids
 from fastapi.testclient import TestClient
 
 from blades.app import create_app
@@ -10,13 +10,6 @@ from blades.config import Settings
 from blades.tokens import TokenVerifier
 
 PUBLIC = {("GET", "/"), ("GET", "/health")}
-SOME_ID = "0" * 24
-
-
-def routes(app):
-    for route in app.routes:
-        for method in route.methods:
-            yield method, route.path
 
 
 def bad_tokens():
@@ -47,6 +40,10 @@ def test_expected_routes_exist(client):
         ("PATCH", "/me"),
         ("GET", "/users"),
         ("PATCH", "/users/{user_id}/role"),
+        ("DELETE", "/users/{user_id}/membership"),
+        ("POST", "/join"),
+        ("GET", "/invite"),
+        ("POST", "/invite/rotate"),
         ("GET", "/workouts"),
         ("POST", "/workouts"),
         ("DELETE", "/workouts/{workout_id}"),
@@ -67,8 +64,7 @@ def test_expected_routes_exist(client):
 def test_every_protected_route_rejects_bad_tokens(client, db, bad):
     headers = {} if bad is None else auth(bad_tokens()[bad])
     for method, path in set(routes(client.app)) - PUBLIC:
-        path = path.format(user_id=SOME_ID, workout_id=SOME_ID, event_id=SOME_ID, provider="google")
-        response = client.request(method, path, headers=headers, json={} if method != "GET" else None)
+        response = client.request(method, with_ids(path), headers=headers, json={} if method != "GET" else None)
         assert response.status_code == 401, (method, path)
         assert isinstance(response.json()["detail"], str)
     assert db.users.count_documents({}) == 0
@@ -202,10 +198,12 @@ def test_unexpected_errors_are_json_with_cors(client, caplog):
     async def crash():
         raise ValueError("internal detail")
 
-    response = client.get("/crash", headers={"Origin": "https://app.example"})
+    client.put("/me", headers=auth(make_token("coach")))
+    headers = auth(make_token("coach"))
+    response = client.get("/crash", headers=headers | {"Origin": "https://app.example"})
     assert response.status_code == 500
     assert response.json() == {"detail": "Something went wrong on our side"}
     assert response.headers["access-control-allow-origin"] == "https://app.example"
     assert "internal detail" in caplog.text  # still in the server log
-    evil = client.get("/crash", headers={"Origin": "https://evil.example"})
+    evil = client.get("/crash", headers=headers | {"Origin": "https://evil.example"})
     assert "access-control-allow-origin" not in evil.headers

@@ -1,10 +1,11 @@
+from bson import ObjectId
 from fastapi import APIRouter, HTTPException
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from .auth import DB, Claims, Config, CurrentUser, email_fields, is_coach, is_listed_coach
+from .auth import DB, Claims, Coach, Config, CurrentUser, email_fields, is_coach, is_listed_coach
 from .config import Settings
-from .db import OWNED_USER, object_id
+from .db import MEMBER, object_id
 from .models import NAME_LENGTH, MeIn, MePatch, RoleIn, UserOut
 
 router = APIRouter(tags=["users"])
@@ -19,6 +20,7 @@ def user_out(user: dict, viewer: dict, settings: Settings) -> UserOut:
         email_verified=user["email_verified"] if private else None,
         squad=user["squad"],
         role="coach" if is_coach(user, settings) else "athlete",
+        member=user.get("member", False),
         photo_url=user["photo_url"],
     )
 
@@ -35,10 +37,14 @@ async def put_me(claims: Claims, db: DB, settings: Config, body: MeIn | None = N
         "photo_url": photo if photo.startswith(("https://", "http://")) else None,
         "squad": None,
         "promoted": False,
+        "member": False,
     }
+    changes = email_fields(claims) | given
+    if is_listed_coach(changes, settings):
+        changes["member"] = True
     update = {
-        "$set": email_fields(claims) | given,
-        "$setOnInsert": {k: v for k, v in defaults.items() if k not in given},
+        "$set": changes,
+        "$setOnInsert": {k: v for k, v in defaults.items() if k not in changes},
     }
 
     async def upsert() -> dict:
@@ -62,14 +68,18 @@ async def get_me(user: CurrentUser, settings: Config) -> UserOut:
 async def patch_me(body: MePatch, user: CurrentUser, db: DB, settings: Config) -> UserOut:
     changes = body.model_dump(exclude_unset=True)
     if changes:
-        await db.users.update_one({"_id": user["_id"]}, {"$set": changes})
+        me = {"_id": user["_id"]}
+        if changes.get("squad") is not None:
+            me |= MEMBER  # in the update itself, so it cannot undo a removal happening right now
+        if not (await db.users.update_one(me, {"$set": changes})).matched_count:
+            raise HTTPException(403, "Enter your club's invite code first")
     user |= changes
     return user_out(user, user, settings)
 
 
 @router.get("/users")
 async def list_users(user: CurrentUser, db: DB, settings: Config) -> list[UserOut]:
-    query = dict(OWNED_USER)
+    query = dict(MEMBER)
     if not is_coach(user, settings):
         visible = [{"_id": user["_id"]}]
         if user["squad"] is not None:
@@ -79,18 +89,38 @@ async def list_users(user: CurrentUser, db: DB, settings: Config) -> list[UserOu
 
 
 @router.patch("/users/{user_id}/role")
-async def set_role(user_id: str, body: RoleIn, user: CurrentUser, db: DB, settings: Config) -> UserOut:
-    if not is_coach(user, settings):
-        raise HTTPException(403, "Only coaches can change roles")
-    target_id = object_id(user_id)
+async def set_role(user_id: str, body: RoleIn, coach: Coach, db: DB, settings: Config) -> UserOut:
     promote = body.role == "coach"
-    if target_id == user["_id"] and not promote:
+    target_id = object_id(user_id)
+    if target_id == coach["_id"] and not promote:
         raise HTTPException(403, "You cannot demote yourself")
-
-    target = await db.users.find_one({"_id": target_id, **OWNED_USER})
-    if target is None:
-        raise HTTPException(404, "User not found")
+    target = await find_member(target_id, db)
     if not promote and is_listed_coach(target, settings):
         raise HTTPException(409, "This coach is set in COACH_EMAILS and has to be removed there")
-    await db.users.update_one({"_id": target_id}, {"$set": {"promoted": promote}})
-    return user_out(target | {"promoted": promote}, user, settings)
+    return user_out(await update_member(target_id, {"promoted": promote}, db), coach, settings)
+
+
+@router.delete("/users/{user_id}/membership", status_code=204)
+async def remove_member(user_id: str, coach: Coach, db: DB, settings: Config) -> None:
+    target_id = object_id(user_id)
+    if target_id == coach["_id"]:
+        raise HTTPException(409, "You cannot remove yourself")
+    if is_listed_coach(await find_member(target_id, db), settings):
+        raise HTTPException(409, "This coach is set in COACH_EMAILS and has to be removed there")
+    await update_member(target_id, {"member": False, "promoted": False, "squad": None}, db)
+
+
+async def find_member(user_id: ObjectId, db: DB) -> dict:
+    member = await db.users.find_one(MEMBER | {"_id": user_id})
+    if member is None:
+        raise HTTPException(404, "There is no member with this id")
+    return member
+
+
+async def update_member(user_id: ObjectId, changes: dict, db: DB) -> dict:
+    member = await db.users.find_one_and_update(
+        MEMBER | {"_id": user_id}, {"$set": changes}, return_document=ReturnDocument.AFTER
+    )
+    if member is None:
+        raise HTTPException(404, "There is no member with this id")
+    return member

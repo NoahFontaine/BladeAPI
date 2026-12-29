@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import time
 import uuid
 
@@ -33,6 +34,19 @@ def make_token(uid="alice", key=KEY, kid="key-1", algorithm="RS256", **claims):
         "name": str(uid).title(),
     } | claims
     return jwt.encode({k: v for k, v in payload.items() if v is not None}, key, algorithm, headers={"kid": kid})
+
+
+SOME_ID = "0" * 24
+
+
+def routes(app):
+    for route in app.routes:
+        for method in route.methods:
+            yield method, route.path
+
+
+def with_ids(path):
+    return re.sub(r"{\w+}", SOME_ID, path.replace("{provider}", "google"))
 
 
 def auth(token):
@@ -80,20 +94,24 @@ def google():
 
 
 @pytest.fixture
-def client(settings, google):
+def client(settings, google, db):
     app = create_app(settings)
     app.state.verifier = TokenVerifier(PROJECT, transport=httpx.MockTransport(google))
     with TestClient(app) as test_client:
+        test_client.db = db
         yield test_client
 
 
 class Person:
-    """A signed-in user."""
+    """A signed-in user, already a club member unless member=False."""
 
-    def __init__(self, client, uid, squad=None, **claims):
+    def __init__(self, client, uid, squad=None, member=True, **claims):
         self.client = client
         self.headers = auth(make_token(uid, **claims))
         self.profile = self("PUT", "/me").json()
+        if member:
+            client.db.users.update_one({"firebase_uid": uid}, {"$set": {"member": True}})
+            self.profile = self("GET", "/me").json()
         if squad:
             self.profile = self("PATCH", "/me", json={"squad": squad}).json()
         self.id = self.profile["id"]
@@ -113,4 +131,4 @@ class Person:
 
 @pytest.fixture
 def person(client):
-    return lambda uid, squad=None, **claims: Person(client, uid, squad, **claims)
+    return lambda uid, squad=None, **options: Person(client, uid, squad, **options)

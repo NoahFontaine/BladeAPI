@@ -22,6 +22,7 @@ def test_profile_lifecycle(client, person):
         "email_verified": True,
         "squad": None,
         "role": "athlete",
+        "member": True,
         "photo_url": "https://img.example/a.png",
     }
     assert alice("PATCH", "/me", json={"name": "  Al ", "squad": "W1"}).json()["name"] == "Al"
@@ -191,9 +192,12 @@ def test_starts_on_the_old_database(settings, db, google):
             for uid in ("alice", "alice2"):  # both named and addressed like the old record
                 headers = auth(make_token(uid, name="Alice", email="Alice@example.com"))
                 assert client.put("/me", headers=headers).status_code == 200
-            client.patch("/me", headers=headers, json={"squad": "M1"})
             coach = auth(make_token("coach"))
             client.put("/me", headers=coach)
+            code = client.get("/invite", headers=coach).json()
+            for uid in ("alice", "alice2"):
+                assert client.post("/join", headers=auth(make_token(uid)), json=code).status_code == 200
+            assert client.patch("/me", headers=headers, json={"squad": "M1"}).status_code == 200
             # Old records have no owner, so nobody sees them
             for viewer in (headers, coach):
                 assert "secret" not in client.get("/users", headers=viewer).text
