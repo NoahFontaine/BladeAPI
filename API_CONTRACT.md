@@ -91,6 +91,10 @@ attach their calendar to another person's account.
 Results: `sync` returns 502 if the provider fails, but 200 with `needs_reconnect: true` when access was revoked. `complete` returns 200 with
 `last_error` set if only the first sync failed. `connected` stays true while `needs_reconnect` is true.
 
+If the user or their administrator refuses, the provider may return to the app with `?error=` and no `code`. The app explains it and never calls
+`complete`. `complete` returns 502 when administrator approval is missing, and 403 if the member was removed meanwhile.
+A manual `sync` may wait up to 30 seconds for one already running, and returns 502 while the provider has asked us to slow down.
+
 Automatic sync: the API syncs every connected member about every 15 minutes while it is running, skipping connections that need reconnecting
 and backing off after repeated failures. The app also calls `sync` for each healthy connection when the calendar opens and when the
 tab becomes visible again after 15 minutes, because a sleeping Render service runs no background work.
