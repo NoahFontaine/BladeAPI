@@ -1,4 +1,4 @@
-"""Helpers for the calendar tests. No test talks to Google or Microsoft."""
+"""Helpers for the calendar tests. No test talks to Google, Microsoft or WHOOP."""
 
 import asyncio
 from dataclasses import replace
@@ -15,10 +15,10 @@ KEY = Fernet.generate_key().decode()
 
 
 def calendar_app(settings, sign_in_keys, clock=None, auto_sync=False, **handlers):
-    """An app with these providers configured. `handlers` maps google/outlook to a fake HTTP handler."""
+    """An app with these providers configured. `handlers` maps google/outlook/whoop to a fake HTTP handler."""
     configured = {"frontend_url": "https://app.example", "token_encryption_key": KEY}
     for name in handlers:
-        prefix = {"google": "google", "outlook": "microsoft"}[name]
+        prefix = {"outlook": "microsoft"}.get(name, name)
         configured |= {f"{prefix}_client_id": "client-id", f"{prefix}_client_secret": "client-secret"}
     app = create_app(replace(settings, **configured), auto_sync=auto_sync)
     app.state.verifier = TokenVerifier(PROJECT, transport=httpx.MockTransport(sign_in_keys))

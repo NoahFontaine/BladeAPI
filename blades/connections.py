@@ -17,7 +17,7 @@ from pymongo.errors import DuplicateKeyError
 
 from .auth import DB
 from .config import Settings
-from .db import MEMBER, delete_connections
+from .db import MEMBER, delete_calendars
 from .kinds import KIND_OF
 from .models import time_out
 from .providers import AccessRevoked, ConsentRequired, Provider, ProviderError, Tokens
@@ -106,11 +106,23 @@ async def finish_connecting(name: str, body: CompleteIn, request: Request, user:
 
     connection = await save_connection(db, request.app.state.settings, user["_id"], name, tokens, now)
     if not await db.users.count_documents(MEMBER | {"_id": user["_id"]}):  # removed by a coach meanwhile
-        await delete_connections(db, {"user_id": user["_id"]})
+        await delete_everything(request, db, user["_id"])
         raise HTTPException(403, "You are no longer a member of this club")
     # It is connected now, so a failed first sync is reported in last_error, not as a failed request.
     result = await request.app.state.syncer.run(connection, tokens)
     return result.connection if result else connection
+
+
+async def delete_fitness(request: Request, db: DB, owner: dict) -> None:
+    """Delete the fitness connections of `owner` ({"user_id"}, maybe with {"provider"}), then revoke the access."""
+    while connection := await db.fitness_connections.find_one_and_delete(owner, projection={"workouts": 0}):
+        await request.app.state.syncer.revoke(connection)
+
+
+async def delete_everything(request: Request, db: DB, user_id: ObjectId) -> None:
+    """All connections of someone who is no longer a member."""
+    await delete_calendars(db, {"user_id": user_id})
+    await delete_fitness(request, db, {"user_id": user_id})
 
 
 async def save_connection(

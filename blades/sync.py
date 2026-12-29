@@ -10,7 +10,7 @@ What is copied, and to where, is in kinds.py.
 import asyncio
 import logging
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -24,7 +24,7 @@ from pymongo.errors import PyMongoError
 from .clock import Clock
 from .config import Settings
 from .db import MEMBER
-from .kinds import KIND_OF, KINDS, Calendars
+from .kinds import FITNESS, KIND_OF, KINDS, Calendars
 from .providers import AccessRevoked, Provider, ProviderError, Tokens
 
 log = logging.getLogger(__name__)
@@ -34,6 +34,7 @@ TICK = 60  # seconds between looking for connections that are due
 CONCURRENCY = 4
 # Seconds. Together less than MAX_WAIT in connections.py, so whoever waits for a running sync sees how it ended.
 REFRESH_TIMEOUT, FETCH_TIMEOUT = 10, 18
+REVOKE_TIMEOUT = 10
 LEASE = timedelta(seconds=60)  # longer than a sync can take; only matters if the API dies during one
 
 
@@ -101,10 +102,7 @@ class Syncer:
         try:
             try:
                 if tokens is None:
-                    async with asyncio.timeout(REFRESH_TIMEOUT):
-                        tokens = await provider.refresh(decrypt(self._settings, connection["refresh_token"]))
-                    if tokens.refresh:  # replaces the old one; stored before anything else can fail
-                        await self._save(connection, {"refresh_token": encrypt(self._settings, tokens.refresh)})
+                    tokens = await finish_anyway(self._new_tokens(connection))
                 now = self._clock.now()
                 async with asyncio.timeout(FETCH_TIMEOUT):
                     copy = await kind.fetch(self._db, provider, tokens.access, connection, now)
@@ -129,6 +127,33 @@ class Syncer:
         if result.connection and result.connection.get("lease") == connection["lease"]:  # it was saved
             await kind.saved(self._db, connection, copy, now)
         return result
+
+    async def _new_tokens(self, connection: dict) -> Tokens:
+        provider = self._providers[connection["provider"]]
+        async with asyncio.timeout(REFRESH_TIMEOUT):
+            tokens = await provider.refresh(decrypt(self._settings, connection["refresh_token"]))
+        if tokens.refresh:  # replaces the old one; stored before anything else can fail
+            saved = await self._save(connection, {"refresh_token": encrypt(self._settings, tokens.refresh)})
+            kind = KIND_OF[connection["provider"]]
+            if kind is FITNESS and not saved:
+                owner = {"user_id": connection["user_id"], "provider": connection["provider"]}
+                if not await self._db[kind.collection].count_documents(owner):
+                    # Disconnected a moment ago, with a refresh token that this sync had just used up.
+                    await self.revoke(connection, tokens)
+                    raise ProviderError("Disconnected")  # never shown, see _finish
+        return tokens
+
+    async def revoke(self, connection: dict, tokens: Tokens | None = None) -> None:
+        """End the access at the provider too, as far as possible. For connections that were already deleted here."""
+        provider = self._providers.get(connection["provider"])
+        if provider is None or connection["needs_reconnect"]:
+            return
+        try:
+            async with asyncio.timeout(REVOKE_TIMEOUT):
+                tokens = tokens or await provider.refresh(decrypt(self._settings, connection["refresh_token"]))
+                await provider.revoke(tokens.access)
+        except Exception as error:
+            log.warning("Could not revoke access to %s: %s", connection["provider"], type(error).__name__)
 
     def _failure(
         self,
@@ -178,6 +203,7 @@ class Syncer:
 
     async def sync_due(self) -> None:
         """Sync every member's connection that is due, a few at a time."""
+        await FITNESS.delete_old_copies(self._db, self._clock.now())
         members = [user["_id"] async for user in self._db.users.find(MEMBER, {"_id": 1})]
         async with asyncio.TaskGroup() as group:
             for kind in KINDS:
@@ -198,6 +224,18 @@ class Syncer:
                 await self.run(connection, automatic=True)
             except Exception:
                 log.exception("Automatic sync of connection %s failed", connection["_id"])
+
+
+async def finish_anyway(coroutine: Coroutine):
+    """Even if this sync is cancelled, as when the API stops: a new refresh token must not get lost on its way here."""
+    task = asyncio.create_task(coroutine)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.wait([task])
+        if not task.cancelled():
+            task.exception()  # or asyncio reports it as forgotten
+        raise
 
 
 def encrypt(settings: Settings, token: str) -> str:

@@ -18,6 +18,8 @@ SQUADS = get_args(Squad)
 Role = Literal["athlete", "coach"]
 Scope = Literal["me", "squad", "all"]
 ProviderName = Literal["google", "outlook"]
+FitnessProviderName = Literal["whoop"]
+WorkoutSource = Literal["manual", "whoop"]
 
 NAME_LENGTH = 100
 
@@ -100,6 +102,9 @@ class Owner(BaseModel):
 
 
 class WorkoutOut(WorkoutFields):
+    type: Label | None
+    source: WorkoutSource = "manual"
+    activity_name: str | None = None
     id: str
     user: Owner
     squad: Squad | None

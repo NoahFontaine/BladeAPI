@@ -21,6 +21,8 @@ def test_create_list_delete(person):
         "sport": "Row",
         "type": "UT2",
         "duration": 60,
+        "source": "manual",
+        "activity_name": None,
     }
     assert alice.workouts() == [workout]
     minimal = alice.add_workout(date="2026-01-12").json()

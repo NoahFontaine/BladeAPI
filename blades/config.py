@@ -35,26 +35,28 @@ class Settings:
     allowed_origins: tuple[str, ...]
     coach_emails: frozenset[str] = frozenset()
     auth_emulator: bool = False
-    # Only needed for calendar sync
+    # Only needed for connections to calendars and WHOOP
     frontend_url: str = ""
     google_client_id: str = ""
     google_client_secret: str = field(default="", repr=False)
     microsoft_client_id: str = ""
     microsoft_client_secret: str = field(default="", repr=False)
+    whoop_client_id: str = ""
+    whoop_client_secret: str = field(default="", repr=False)
     token_encryption_key: str = field(default="", repr=False)
 
     def __post_init__(self):
-        for name in ("google", "microsoft"):
+        for name in ("google", "microsoft", "whoop"):
             if bool(getattr(self, f"{name}_client_id")) != bool(getattr(self, f"{name}_client_secret")):
                 raise RuntimeError(f"Set both {name.upper()}_CLIENT_ID and {name.upper()}_CLIENT_SECRET, or neither")
-        if self.google_client_id or self.microsoft_client_id:
+        if self.google_client_id or self.microsoft_client_id or self.whoop_client_id:
             if not self.frontend_url:
-                raise RuntimeError("Set FRONTEND_URL in the environment, calendar sync needs it")
+                raise RuntimeError("Set FRONTEND_URL in the environment, syncing calendars or WHOOP needs it")
             try:
                 Fernet(self.token_encryption_key)
             except ValueError:
                 raise RuntimeError(
-                    "Calendar sync needs a valid TOKEN_ENCRYPTION_KEY. Make one with: python -c "
+                    "Syncing calendars or WHOOP needs a valid TOKEN_ENCRYPTION_KEY. Make one with: python -c "
                     '"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"'
                 ) from None
 
@@ -93,5 +95,7 @@ class Settings:
             google_client_secret=env.get("GOOGLE_CLIENT_SECRET", "").strip(),
             microsoft_client_id=env.get("MICROSOFT_CLIENT_ID", "").strip(),
             microsoft_client_secret=env.get("MICROSOFT_CLIENT_SECRET", "").strip(),
+            whoop_client_id=env.get("WHOOP_CLIENT_ID", "").strip(),
+            whoop_client_secret=env.get("WHOOP_CLIENT_SECRET", "").strip(),
             token_encryption_key=env.get("TOKEN_ENCRYPTION_KEY", "").strip(),
         )

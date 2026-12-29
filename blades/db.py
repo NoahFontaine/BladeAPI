@@ -27,6 +27,7 @@ async def prepare_indexes(db: AsyncDatabase) -> None:
     await unique_per_user(db.events, "client_id")
     await unique_per_user(db.events, "uid")
     await db.calendar_connections.create_index([("user_id", 1), ("provider", 1)], unique=True)
+    await db.fitness_connections.create_index([("user_id", 1), ("provider", 1)], unique=True)
     await db.calendar_states.create_index("expires_at", expireAfterSeconds=0)
     await db.hidden_times.create_index(
         [("connection_id", 1), ("start", 1), ("end", 1), ("all_day", 1)], unique=True
@@ -58,8 +59,8 @@ async def insert_once(collection: AsyncCollection, document: dict) -> tuple[dict
     return existing, False
 
 
-async def delete_connections(db: AsyncDatabase, owner: dict) -> None:
-    """Delete the connections of `owner` ({"user_id"}, maybe with {"provider"}) and everything hidden in them."""
+async def delete_calendars(db: AsyncDatabase, owner: dict) -> None:
+    """Delete the calendars of `owner` ({"user_id"}, maybe with {"provider"}) and everything hidden in them."""
     await db.calendar_connections.delete_many(owner)
     # Only what belongs to deleted connections, also from an earlier attempt that broke off here. A deleted
     # connection's id never comes back, so this cannot touch a calendar that is being connected again.

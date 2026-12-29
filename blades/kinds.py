@@ -5,15 +5,19 @@ status, and the copy of the synced data. A sync therefore swaps the copy in one 
 cannot half-finish, duplicate, or outlive a disconnect.
 """
 
+import hashlib
 import logging
+import secrets
 from datetime import datetime, timedelta
 
+from bson import ObjectId
 from pymongo.asynchronous.database import AsyncDatabase
 from pymongo.errors import PyMongoError
 
 from .db import random_id
 from .hidden import affects
-from .providers import Provider
+from .providers import Activity, CalendarProvider, FitnessProvider
+from .sports import sport_and_name
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +44,7 @@ class Calendars:
         return {}
 
     async def fetch(
-        self, db: AsyncDatabase, provider: Provider, access_token: str, connection: dict, now: datetime
+        self, db: AsyncDatabase, provider: CalendarProvider, access_token: str, connection: dict, now: datetime
     ) -> dict:
         """Return the fields to save. Raises ProviderError rather than returning only a part."""
         blocks = await provider.busy(access_token, now - DAYS_BACK, now + DAYS_AHEAD)
@@ -64,6 +68,80 @@ class Calendars:
             log.warning("Could not expire hidden times: %s", type(error).__name__)
 
 
-KINDS = (Calendars(),)
+class Fitness:
+    """Workouts. WHOOP's terms allow a temporary copy only, and nobody else sees it unless its owner shares it."""
+
+    providers = ("whoop",)
+    collection = "fitness_connections"
+    copy = "workouts"
+    # WHOOP allows 100 requests a minute and 10,000 a day for the whole club. A sync takes a token request and
+    # one page of 25 workouts for the last days, so 48 requests a day per person, and the full window once a day
+    # some 10 more. That leaves room for well over 100 people.
+    interval = timedelta(hours=1)
+    per_round = 10  # so that many connections due at once stay below the limit per minute
+    this, the, link = "WHOOP", "WHOOP", "This WHOOP link"
+    ended = "Access to WHOOP has ended. Connect it again"
+
+    WINDOW, RECENT = timedelta(days=90), timedelta(days=7)
+    FULL_EVERY = timedelta(hours=22)  # with a sync each hour, a workout deleted in WHOOP is gone within a day
+    KEEP = timedelta(days=7)  # without a successful sync
+
+    def not_configured(self, provider: str) -> str:
+        return "WHOOP is not set up yet"
+
+    def new_connection(self) -> dict:
+        # `hidden` has ids of workouts, and `salt` goes into those ids, which are the same after each sync.
+        return {"last_synced_at": None, "workouts": [], "shared": False, "hidden": [], "salt": secrets.token_bytes(16)}
+
+    def on_connect(self) -> dict:
+        return {"full_synced_at": None}  # it may be another WHOOP account now
+
+    def fresh(self, now: datetime) -> dict:
+        """Matches connections whose copy may still be used."""
+        return {"last_synced_at": {"$gt": now - self.KEEP}}
+
+    async def fetch(
+        self, db: AsyncDatabase, provider: FitnessProvider, access_token: str, connection: dict, now: datetime
+    ) -> dict:
+        full_synced_at = connection["full_synced_at"]
+        full = full_synced_at is None or now - full_synced_at >= self.FULL_EVERY
+        first_day = (now - (self.WINDOW if full else self.RECENT)).date().isoformat()
+        # Two days more than needed, because the dates are local ones and WHOOP compares times
+        start = now - (self.WINDOW if full else self.RECENT) - timedelta(days=2)
+        fetched = [
+            self._stored(activity, connection)
+            for activity in await provider.workouts(access_token, start, now)
+            if activity.date >= first_day
+        ]
+        if full:
+            return {"workouts": fetched, "full_synced_at": now}
+        # Nobody else changes them meanwhile, because this sync has the lease.
+        stored = await db.fitness_connections.find_one({"_id": connection["_id"]}, {"workouts": 1}) or {"workouts": []}
+        ids, oldest = {w["_id"] for w in fetched}, (now - self.WINDOW).date().isoformat()
+        older = [w for w in stored["workouts"] if oldest <= w["date"] < first_day and w["_id"] not in ids]
+        return {"workouts": fetched + older}
+
+    @staticmethod
+    def _stored(activity: Activity, connection: dict) -> dict:
+        sport, name = sport_and_name(activity.name)
+        return {
+            "_id": ObjectId(hashlib.sha256(connection["salt"] + activity.key.encode()).digest()[:12]),
+            "date": activity.date,
+            "sport": sport,
+            "activity_name": name,
+            "duration": activity.minutes,
+            "distance": activity.metres,
+        }
+
+    async def saved(self, db: AsyncDatabase, connection: dict, changes: dict, now: datetime) -> None:
+        pass
+
+    async def delete_old_copies(self, db: AsyncDatabase, now: datetime) -> None:
+        """While the API sleeps nobody does this, but `fresh` keeps them from being served."""
+        old = {"last_synced_at": {"$lte": now - self.KEEP}, "workouts": {"$ne": []}}
+        await db.fitness_connections.update_many(old, {"$set": {"workouts": [], "full_synced_at": None}})
+
+
+KINDS = (Calendars(), Fitness())
 KIND_OF = {provider: kind for kind in KINDS for provider in kind.providers}
-CALENDARS = KIND_OF["google"]
+CALENDARS, FITNESS = KINDS

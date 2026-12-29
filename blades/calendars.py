@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 from .auth import DB, CurrentUser
 from .connections import CompleteIn, ConnectOut, finish_connecting, start_connecting, status, sync_now
-from .db import delete_connections
+from .db import delete_calendars
 from .kinds import CALENDARS
 from .models import ProviderName
 
@@ -47,4 +47,4 @@ async def sync(provider: ProviderName, request: Request, user: CurrentUser, db: 
 
 @router.delete("/{provider}", status_code=204)
 async def disconnect(provider: ProviderName, user: CurrentUser, db: DB) -> None:
-    await delete_connections(db, {"user_id": user["_id"], "provider": provider})
+    await delete_calendars(db, {"user_id": user["_id"], "provider": provider})

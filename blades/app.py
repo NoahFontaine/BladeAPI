@@ -10,11 +10,12 @@ from fastapi.responses import JSONResponse
 from pymongo import AsyncMongoClient
 from pymongo.errors import PyMongoError
 
-from . import calendars, club, events, hidden, users, workouts
+from . import calendars, club, events, fitness, hidden, users, workouts
 from .auth import guard
 from .clock import Clock
 from .config import Settings
 from .db import prepare_indexes
+from .kinds import FITNESS
 from .providers import configured_providers
 from .sync import Syncer
 from .tokens import TokenVerifier
@@ -30,6 +31,7 @@ def create_app(settings: Settings, auto_sync: bool = False) -> FastAPI:
         async with AsyncMongoClient(settings.mongo_uri, tz_aware=True) as client:
             app.state.db = client[settings.db_name]
             await prepare_indexes(app.state.db)
+            await FITNESS.delete_old_copies(app.state.db, app.state.clock.now())
             app.state.syncer = Syncer(app.state.db, settings, app.state.providers, app.state.clock)
             if not (auto_sync and app.state.providers):
                 yield
@@ -63,6 +65,7 @@ def create_app(settings: Settings, auto_sync: bool = False) -> FastAPI:
     app.include_router(events.router)
     app.include_router(hidden.router)
     app.include_router(calendars.router)
+    app.include_router(fitness.router)
 
     @app.get("/")
     async def root():

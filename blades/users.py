@@ -1,11 +1,12 @@
 from bson import ObjectId
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from .auth import DB, Claims, Coach, Config, CurrentUser, email_fields, is_coach, is_listed_coach
 from .config import Settings
-from .db import MEMBER, delete_connections, object_id
+from .connections import delete_everything
+from .db import MEMBER, object_id
 from .models import NAME_LENGTH, MeIn, MePatch, RoleIn, UserOut
 
 router = APIRouter(tags=["users"])
@@ -101,16 +102,16 @@ async def set_role(user_id: str, body: RoleIn, coach: Coach, db: DB, settings: C
 
 
 @router.delete("/users/{user_id}/membership", status_code=204)
-async def remove_member(user_id: str, coach: Coach, db: DB, settings: Config) -> None:
+async def remove_member(user_id: str, coach: Coach, request: Request, db: DB, settings: Config) -> None:
     target_id = object_id(user_id)
     if target_id == coach["_id"]:
         raise HTTPException(409, "You cannot remove yourself")
     if is_listed_coach(await find_member(target_id, db), settings):
         raise HTTPException(409, "This coach is set in COACH_EMAILS and has to be removed there")
-    # In this order: a calendar connect in progress checks membership after it saves (see calendars.py),
+    # In this order: connecting an account checks membership after it saves (see connections.py),
     # so either it notices the removal or its connection is deleted here.
     await update_member(target_id, {"member": False, "promoted": False, "squad": None}, db)
-    await delete_connections(db, {"user_id": target_id})
+    await delete_everything(request, db, target_id)
 
 
 async def find_member(user_id: ObjectId, db: DB) -> dict:

@@ -47,7 +47,8 @@ def routes(app):
 
 
 def with_ids(path):
-    return re.sub(r"{\w+}", SOME_ID, path.replace("{provider}", "google"))
+    provider = "whoop" if path.startswith("/fitness") else "google"
+    return re.sub(r"{\w+}", SOME_ID, path.replace("{provider}", provider))
 
 
 def auth(token):

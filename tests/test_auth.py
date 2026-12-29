@@ -63,6 +63,15 @@ def test_expected_routes_exist(client):
         ("POST", "/calendar/{provider}/complete"),
         ("POST", "/calendar/{provider}/sync"),
         ("DELETE", "/calendar/{provider}"),
+        ("GET", "/fitness/connections"),
+        ("GET", "/fitness/hidden-workouts"),
+        ("PUT", "/fitness/hidden-workouts/{workout_id}"),
+        ("DELETE", "/fitness/hidden-workouts/{workout_id}"),
+        ("POST", "/fitness/{provider}/connect"),
+        ("POST", "/fitness/{provider}/complete"),
+        ("POST", "/fitness/{provider}/sync"),
+        ("PATCH", "/fitness/{provider}"),
+        ("DELETE", "/fitness/{provider}"),
     }
 
 
@@ -175,15 +184,21 @@ def test_calendar_settings():
     Settings.from_env(ENV | {"TOKEN_ENCRYPTION_KEY": "bad"})
 
 
-def test_outlook_settings():
-    microsoft = {k.replace("GOOGLE", "MICROSOFT"): v for k, v in CALENDAR.items()}
-    settings = Settings.from_env(ENV | microsoft)
-    assert set(configured_providers(settings)) == {"outlook"}
+@pytest.mark.parametrize("prefix, provider", [("MICROSOFT", "outlook"), ("WHOOP", "whoop")])
+def test_settings_of_other_providers(prefix, provider):
+    other = {k.replace("GOOGLE", prefix): v for k, v in CALENDAR.items()}
+    settings = Settings.from_env(ENV | other)
+    assert set(configured_providers(settings)) == {provider}
     assert "sssh" not in repr(settings)
-    assert set(configured_providers(Settings.from_env(ENV | CALENDAR | microsoft))) == {"google", "outlook"}
-    for name in microsoft:
+    assert set(configured_providers(Settings.from_env(ENV | CALENDAR | other))) == {"google", provider}
+    for name in other:
         with pytest.raises(RuntimeError, match=name):
-            Settings.from_env(ENV | microsoft | {name: ""})
+            Settings.from_env(ENV | other | {name: ""})
+
+
+def test_starts_with_only_the_settings_from_before_whoop():
+    assert set(configured_providers(Settings.from_env(ENV | CALENDAR))) == {"google"}
+    assert configured_providers(Settings.from_env(ENV)) == {}
 
 
 @pytest.mark.parametrize(
