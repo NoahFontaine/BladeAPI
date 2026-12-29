@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 
@@ -125,3 +127,31 @@ def test_odd_json_is_a_422_not_a_crash(person, raw):
 def test_missing_fields(person):
     response = person("alice")("POST", "/workouts", json={})
     assert {e["loc"][-1] for e in response.json()["detail"]} == {"date", "sport", "type", "duration"}
+
+
+CLIENT_ID = "3f2b8c1e-5a47-4d0b-9f62-7c1d2e3a4b5c"
+
+
+def test_repeating_a_client_id_returns_the_first_workout(person):
+    alice, bob = person("alice"), person("bob")
+    first = alice.add_workout(client_id=CLIENT_ID)
+    again = alice.add_workout(client_id=CLIENT_ID.upper(), duration=99)
+    assert (first.status_code, again.status_code) == (201, 200)
+    assert again.json() == first.json()
+    assert "client_id" not in first.json()
+
+    other = bob.add_workout(client_id=CLIENT_ID)
+    assert other.status_code == 201
+    assert other.json()["user"]["id"] == bob.id
+    # Without a client_id every request is a new workout
+    assert [alice.add_workout(client_id=None).status_code for _ in range(2)] == [201, 201]
+    assert len(alice.workouts()) == 3
+    assert alice.add_workout(client_id="nope").status_code == 422
+
+
+def test_concurrent_repeats_create_one_workout(person):
+    alice = person("alice")
+    with ThreadPoolExecutor(20) as pool:
+        responses = list(pool.map(lambda _: alice.add_workout(client_id=CLIENT_ID), range(40)))
+    assert sorted(r.status_code for r in responses) == [200] * 39 + [201]
+    assert len({r.json()["id"] for r in responses}) == len(alice.workouts()) == 1

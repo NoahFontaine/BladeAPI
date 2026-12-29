@@ -1,13 +1,16 @@
 import re
 from datetime import date
 from typing import Annotated, Literal, get_args
+from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, PlainSerializer, StringConstraints
 
 Squad = Literal["M1", "M2", "M3", "M4", "W1", "W2", "W3", "W4"]
 SQUADS = get_args(Squad)
 Role = Literal["athlete", "coach"]
 Scope = Literal["me", "squad", "all"]
+
+NAME_LENGTH = 100
 
 
 def _iso_date(value: str) -> str:
@@ -23,8 +26,9 @@ def _blank_to_none(value):
 
 BlankAsNone = BeforeValidator(_blank_to_none)
 IsoDate = Annotated[str, AfterValidator(_iso_date)]
-Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_LENGTH)]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
+ClientId = Annotated[UUID, PlainSerializer(str)]
 PhotoUrl = Annotated[str, StringConstraints(pattern=r"^https?://", max_length=2048)]
 
 
@@ -48,12 +52,13 @@ class UserOut(BaseModel):
     id: str
     name: str
     email: str | None
+    email_verified: bool | None
     squad: Squad | None
     role: Role
     photo_url: str | None
 
 
-class WorkoutIn(BaseModel):
+class WorkoutFields(BaseModel):
     date: IsoDate
     sport: Label
     type: Label
@@ -63,12 +68,16 @@ class WorkoutIn(BaseModel):
     notes: Annotated[str, StringConstraints(max_length=5000)] | None = None
 
 
+class WorkoutIn(WorkoutFields):
+    client_id: ClientId | None = None
+
+
 class Owner(BaseModel):
     id: str
     name: str
 
 
-class WorkoutOut(WorkoutIn):
+class WorkoutOut(WorkoutFields):
     id: str
     user: Owner
     squad: Squad | None

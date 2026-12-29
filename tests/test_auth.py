@@ -159,3 +159,17 @@ def test_cors(client):
     unauthorized = client.get("/me", headers={"Origin": "https://app.example"})
     assert unauthorized.status_code == 401
     assert unauthorized.headers["access-control-allow-origin"] == "https://app.example"
+
+
+def test_unexpected_errors_are_json_with_cors(client, caplog):
+    @client.app.get("/crash")
+    async def crash():
+        raise ValueError("internal detail")
+
+    response = client.get("/crash", headers={"Origin": "https://app.example"})
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Something went wrong on our side"}
+    assert response.headers["access-control-allow-origin"] == "https://app.example"
+    assert "internal detail" in caplog.text  # still in the server log
+    evil = client.get("/crash", headers={"Origin": "https://evil.example"})
+    assert "access-control-allow-origin" not in evil.headers

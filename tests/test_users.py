@@ -19,6 +19,7 @@ def test_profile_lifecycle(client, person):
         "id": alice.id,
         "name": "Alice",
         "email": "alice@example.com",
+        "email_verified": True,
         "squad": None,
         "role": "athlete",
         "photo_url": "https://img.example/a.png",
@@ -42,6 +43,34 @@ def test_name_fallbacks(client):
     assert name("b", {"name": "", "photo_url": None}) == "B"
     assert name("c", name=None) == "c"
     assert name("d", name=None, email=None) == "Rower"
+
+
+def test_long_and_blank_token_names(client):
+    def name(uid, **claims):
+        return client.put("/me", headers=auth(make_token(uid, **claims))).json()["name"]
+
+    assert name("a", name="x" * 300) == "x" * 100
+    assert name("b", name="x" * 99 + "  tail") == "x" * 99
+    assert name("c", name="   ") == "c"
+    assert name("d", name=None, email="y" * 200 + "@example.com") == "y" * 100
+
+
+def test_odd_token_photo_is_ignored(person):
+    assert person("alice", picture="javascript:alert(1)").profile["photo_url"] is None
+
+
+def test_emails_are_only_for_their_owner_and_coaches(person):
+    a, b, coach = person("a", "M1"), person("b", "M1", email_verified=False), person("coach", "M1")
+
+    def emails(viewer):
+        return {u["id"]: (u["email"], u["email_verified"]) for u in viewer("GET", "/users").json()}
+
+    hidden = (None, None)
+    assert emails(a) == {a.id: ("a@example.com", True), b.id: hidden, coach.id: hidden}
+    assert emails(coach)[b.id] == ("b@example.com", False)
+    promoted = coach("PATCH", f"/users/{b.id}/role", json={"role": "coach"}).json()
+    assert (promoted["email"], promoted["email_verified"]) == ("b@example.com", False)
+    assert emails(b)[a.id] == ("a@example.com", True)
 
 
 def test_same_name_and_email_are_different_people(person):

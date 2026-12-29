@@ -1,9 +1,9 @@
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 
 from .auth import DB, Config, CurrentUser, can_see_squad, scope_filter
-from .db import object_id
+from .db import insert_once, object_id
 from .models import Owner, Scope, WorkoutIn, WorkoutOut
 
 router = APIRouter(prefix="/workouts", tags=["workouts"])
@@ -30,9 +30,11 @@ async def list_workouts(
 
 
 @router.post("", status_code=201)
-async def create_workout(body: WorkoutIn, user: CurrentUser, db: DB) -> WorkoutOut:
+async def create_workout(body: WorkoutIn, user: CurrentUser, db: DB, response: Response) -> WorkoutOut:
     workout = body.model_dump() | {"user_id": user["_id"], "squad": user["squad"]}
-    await db.workouts.insert_one(workout)  # adds _id
+    workout, created = await insert_once(db.workouts, workout)
+    if not created:
+        response.status_code = 200
     return workout_out(workout, user["name"])
 
 

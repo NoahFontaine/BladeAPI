@@ -1,6 +1,8 @@
 from bson import ObjectId
 from fastapi import HTTPException
+from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.asynchronous.database import AsyncDatabase
+from pymongo.errors import DuplicateKeyError
 
 # Records from before the login rewrite have no owner. They stay in the database but are never served.
 OWNED_USER = {"firebase_uid": {"$type": "string"}}
@@ -16,6 +18,30 @@ async def prepare_indexes(db: AsyncDatabase) -> None:
     await db.users.create_index("firebase_uid", unique=True, partialFilterExpression=OWNED_USER)
     await db.workouts.create_index([("user_id", 1), ("date", -1)])
     await db.workouts.create_index([("squad", 1), ("date", -1)])
+    await unique_per_user(db.workouts, "client_id")
+
+
+async def unique_per_user(collection: AsyncCollection, field: str) -> None:
+    await collection.create_index(
+        [("user_id", 1), (field, 1)], unique=True, partialFilterExpression={field: {"$type": "string"}}
+    )
+
+
+async def insert_once(collection: AsyncCollection, document: dict) -> tuple[dict, bool]:
+    """Insert, unless this user already used the same client_id. Returns the stored document and whether it is new."""
+    document = dict(document)
+    key = {"user_id": document["user_id"], "client_id": document.pop("client_id")}
+    if key["client_id"] is None:
+        await collection.insert_one(document)  # adds _id
+        return document, True
+    try:
+        await collection.insert_one(document := document | key)
+        return document, True
+    except DuplicateKeyError:
+        existing = await collection.find_one(key)
+    if existing is None:
+        raise HTTPException(409, "This was deleted a moment ago, try again")
+    return existing, False
 
 
 def object_id(value: str) -> ObjectId:

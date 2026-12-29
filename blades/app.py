@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -11,6 +12,8 @@ from . import users, workouts
 from .config import Settings
 from .db import prepare_indexes
 from .tokens import TokenVerifier
+
+log = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -27,7 +30,8 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.settings = settings
     app.state.verifier = TokenVerifier(settings.firebase_project_id, settings.auth_emulator)
 
-    app.add_middleware(
+    app.add_middleware(JsonErrors)
+    app.add_middleware(  # added last, so it is outermost and covers errors too
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
@@ -46,6 +50,32 @@ def create_app(settings: Settings) -> FastAPI:
         return {"status": "ok"}
 
     return app
+
+
+class JsonErrors:
+    """Turns a crash into a JSON 500 inside the CORS middleware.
+
+    Starlette's own handler runs outside it, so browsers would hide the response from the app.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        started = False
+
+        async def tracked_send(message):
+            nonlocal started
+            started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracked_send)
+        except Exception:
+            if scope["type"] != "http" or started:
+                raise
+            log.exception("%s %s failed", scope["method"], scope["path"])
+            await JSONResponse({"detail": "Something went wrong on our side"}, 500)(scope, receive, send)
 
 
 async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
