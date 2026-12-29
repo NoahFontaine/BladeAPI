@@ -3,6 +3,7 @@ import os
 import re
 import time
 import uuid
+from contextlib import contextmanager
 
 import httpx
 import jwt
@@ -68,13 +69,34 @@ class FakeGoogle:
         return httpx.Response(200, json={"keys": [jwk | {"kid": "key-1", "alg": "RS256", "use": "sig"}]})
 
 
+@contextmanager
+def temporary_database():
+    with MongoClient(MONGO_URI, serverSelectionTimeoutMS=3000) as client:
+        name = f"blades_test_{uuid.uuid4().hex}"
+        try:
+            yield client[name]
+        finally:
+            client.drop_database(name)
+
+
+@pytest.fixture(scope="session")
+def worker_db():
+    """One database per test process. Creating collections and indexes is the slow part, so they are kept."""
+    with temporary_database() as database:
+        yield database
+
+
 @pytest.fixture
-def db():
-    client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=3000)
-    name = f"blades_test_{uuid.uuid4().hex}"
-    yield client[name]
-    client.drop_database(name)
-    client.close()
+def db(worker_db):
+    yield worker_db
+    for name in worker_db.list_collection_names():
+        worker_db[name].delete_many({})
+
+
+@pytest.fixture
+def new_db():
+    with temporary_database() as database:
+        yield database
 
 
 @pytest.fixture

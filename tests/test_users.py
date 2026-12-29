@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -176,7 +177,8 @@ def test_validation(person, method, body):
     assert {"type", "loc", "msg"} == set(response.json()["detail"][0])
 
 
-def test_starts_on_the_old_database(settings, db, google):
+def test_starts_on_the_old_database(settings, new_db, google):
+    db, settings = new_db, replace(settings, db_name=new_db.name)
     db.users.create_index("email", unique=True)
     db.users.create_index("name", unique=True)
     old = [{"name": n, "email": f"{n}@example.com", "password": "secret", "squad": "M1"} for n in ("Alice", "Bob")]
