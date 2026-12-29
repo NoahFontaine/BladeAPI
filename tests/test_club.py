@@ -172,7 +172,7 @@ def test_removed_member(coach, person, db):
     workout = alice.add_workout().json()["id"]
     event = alice("POST", "/events", json=EVENT).json()["id"]
     alice_id = db.users.find_one({"firebase_uid": "alice"})["_id"]
-    busy = {"_id": alice_id, "start": datetime(2026, 1, 11, 9), "end": datetime(2026, 1, 11, 10)}
+    busy = {"_id": alice_id, "start": datetime(2026, 1, 11, 9), "end": datetime(2026, 1, 11, 10), "all_day": False}
     db.calendar_connections.insert_one({"user_id": alice_id, "provider": "google", "busy": [busy]})
 
     def seen():

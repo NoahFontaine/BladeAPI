@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -10,21 +11,32 @@ from pymongo import AsyncMongoClient
 
 from . import calendars, club, events, users, workouts
 from .auth import guard
+from .clock import Clock
 from .config import Settings
 from .db import prepare_indexes
 from .providers import configured_providers
+from .sync import Syncer
 from .tokens import TokenVerifier
 
 log = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings) -> FastAPI:
+def create_app(settings: Settings, auto_sync: bool = False) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         async with AsyncMongoClient(settings.mongo_uri, tz_aware=True) as client:
             app.state.db = client[settings.db_name]
             await prepare_indexes(app.state.db)
-            yield
+            app.state.syncer = Syncer(app.state.db, settings, app.state.providers, app.state.clock)
+            if not (auto_sync and app.state.providers):
+                yield
+                return
+            task = asyncio.create_task(app.state.syncer.run_forever())
+            try:
+                yield
+            finally:
+                task.cancel()
+                await asyncio.wait([task])  # before the database connection closes
 
     # The interactive docs are public, so they are only served locally.
     docs = {} if settings.auth_emulator else {"docs_url": None, "redoc_url": None, "openapi_url": None}
@@ -32,6 +44,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.settings = settings
     app.state.verifier = TokenVerifier(settings.firebase_project_id, settings.auth_emulator)
     app.state.providers = configured_providers(settings)
+    app.state.clock = Clock()
 
     app.add_middleware(JsonErrors)
     app.add_middleware(  # added last, so it is outermost and covers errors too

@@ -24,6 +24,7 @@ router = APIRouter(prefix="/events", tags=["events"])
 
 MAX_RANGE = timedelta(days=100)
 EDITABLE = ("manual", "import")
+SYNCED = {"title": BUSY, "notes": None}  # nothing else is known about a synced event
 DUPLICATE_KEY = 11000
 
 Instant = Annotated[str, AfterValidator(parse_instant)]
@@ -86,23 +87,13 @@ async def list_events(
         [
             {"$match": owned},
             {"$unwind": "$busy"},
-            {"$project": {"user_id": 1, "provider": 1, "busy": 1}},
-            {"$match": {"busy.start": {"$lt": end}, "busy.end": {"$gt": start}}},
+            {"$replaceWith": {"$mergeObjects": ["$busy", {"user_id": "$user_id", "source": "$provider"}]}},
+            {"$match": overlaps},
         ]
     )
-    events += [synced_event(connection, connection["busy"]) async for connection in synced]
+    events += [SYNCED | event async for event in synced]
     events.sort(key=lambda e: (e["start"], e["_id"]))
     return [event_out(e, names[e["user_id"]], user) for e in events]
-
-
-def synced_event(connection: dict, busy: dict) -> dict:
-    return busy | {
-        "user_id": connection["user_id"],
-        "source": connection["provider"],
-        "title": BUSY,
-        "notes": None,
-        "all_day": False,
-    }
 
 
 @router.post("", status_code=201)
@@ -198,4 +189,6 @@ async def find_event(event_id: ObjectId, db: DB) -> dict | None:
     connection = await db.calendar_connections.find_one(
         {"busy._id": event_id}, {"user_id": 1, "provider": 1, "busy.$": 1}
     )
-    return connection and synced_event(connection, connection["busy"][0])
+    if connection is None:
+        return None
+    return SYNCED | connection["busy"][0] | {"user_id": connection["user_id"], "source": connection["provider"]}

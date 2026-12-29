@@ -1,6 +1,6 @@
 import json
 import logging
-import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
@@ -8,14 +8,12 @@ from urllib.parse import parse_qs, urlsplit
 import anyio
 import httpx
 import pytest
-from conftest import PROJECT, Person
+from conftest import Person
 from cryptography.fernet import Fernet
+from fakes import calendar_app
 from fastapi.testclient import TestClient
 
-from blades.app import create_app
-from blades.config import Settings
 from blades.providers import Google
-from blades.tokens import TokenVerifier
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 SECRETS = ("refresh-1", "refresh-2", "access-1", "client-secret", "the-code", "BODY-SECRET")
@@ -68,15 +66,7 @@ def calendar():
 
 @pytest.fixture
 def client(settings, google, calendar, db):
-    config = {f: getattr(settings, f) for f in settings.__dataclass_fields__} | {
-        "frontend_url": "https://app.example",
-        "google_client_id": "client-id",
-        "google_client_secret": "client-secret",
-        "token_encryption_key": Fernet.generate_key().decode(),
-    }
-    app = create_app(Settings(**config))
-    app.state.verifier = TokenVerifier(PROJECT, transport=httpx.MockTransport(google))
-    app.state.providers["google"].transport = httpx.MockTransport(calendar)
+    app = calendar_app(settings, google, google=calendar)
     with TestClient(app) as test_client:
         test_client.db = db
         yield test_client
@@ -361,14 +351,16 @@ def test_replaced_refresh_token_is_stored(alice, calendar, db):
     assert [f["refresh_token"] for f in calendar.forms("refresh_token")] == ["refresh-1", "refresh-2"]
 
 
-def test_simultaneous_syncs_do_not_duplicate(alice, calendar, db):
+def test_simultaneous_syncs_run_once(alice, calendar, db):
     connect(alice)
-    together = threading.Barrier(4, timeout=10)
-    calendar.during_fetch = together.wait  # all four are fetching at the same moment
     db.calendar_connections.update_many({}, {"$set": {"last_synced_at": None}})
+    calendar.requests.clear()
+    calendar.during_fetch = lambda: time.sleep(0.2)
     with ThreadPoolExecutor(4) as pool:
-        codes = [r.status_code for r in pool.map(lambda _: alice("POST", "/calendar/google/sync"), range(4))]
-    assert codes == [200] * 4
+        replies = list(pool.map(lambda _: alice("POST", "/calendar/google/sync"), range(4)))
+    assert [r.status_code for r in replies] == [200] * 4
+    assert len({r.text for r in replies}) == 1  # the others waited for the first one's result
+    assert len(calendar.requests) == 2  # one refresh and one fetch
     assert len(events(alice)) == 1
 
 

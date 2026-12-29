@@ -3,7 +3,15 @@ from datetime import UTC, date, datetime
 from typing import Annotated, Literal, get_args
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, PlainSerializer, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    Field,
+    PlainSerializer,
+    StringConstraints,
+    model_validator,
+)
 
 Squad = Literal["M1", "M2", "M3", "M4", "W1", "W2", "W3", "W4"]
 SQUADS = get_args(Squad)

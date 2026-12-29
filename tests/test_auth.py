@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from blades.app import create_app
 from blades.config import Settings
+from blades.providers import configured_providers
 from blades.tokens import TokenVerifier
 
 PUBLIC = {("GET", "/"), ("GET", "/health")}
@@ -157,6 +158,17 @@ def test_calendar_settings():
     assert not any(secret in repr(settings) for secret in ("sssh", CALENDAR["TOKEN_ENCRYPTION_KEY"]))
     # A bad key does not matter while no provider is configured
     Settings.from_env(ENV | {"TOKEN_ENCRYPTION_KEY": "bad"})
+
+
+def test_outlook_settings():
+    microsoft = {k.replace("GOOGLE", "MICROSOFT"): v for k, v in CALENDAR.items()}
+    settings = Settings.from_env(ENV | microsoft)
+    assert set(configured_providers(settings)) == {"outlook"}
+    assert "sssh" not in repr(settings)
+    assert set(configured_providers(Settings.from_env(ENV | CALENDAR | microsoft))) == {"google", "outlook"}
+    for name in microsoft:
+        with pytest.raises(RuntimeError, match=name):
+            Settings.from_env(ENV | microsoft | {name: ""})
 
 
 @pytest.mark.parametrize(

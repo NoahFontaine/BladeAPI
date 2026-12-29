@@ -17,12 +17,15 @@ class Settings:
     frontend_url: str = ""
     google_client_id: str = ""
     google_client_secret: str = field(default="", repr=False)
+    microsoft_client_id: str = ""
+    microsoft_client_secret: str = field(default="", repr=False)
     token_encryption_key: str = field(default="", repr=False)
 
     def __post_init__(self):
-        if bool(self.google_client_id) != bool(self.google_client_secret):
-            raise RuntimeError("Set both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or neither")
-        if self.google_client_id:
+        for name in ("google", "microsoft"):
+            if bool(getattr(self, f"{name}_client_id")) != bool(getattr(self, f"{name}_client_secret")):
+                raise RuntimeError(f"Set both {name.upper()}_CLIENT_ID and {name.upper()}_CLIENT_SECRET, or neither")
+        if self.google_client_id or self.microsoft_client_id:
             if not self.frontend_url:
                 raise RuntimeError("Set FRONTEND_URL in the environment, calendar sync needs it")
             try:
@@ -63,5 +66,7 @@ class Settings:
             frontend_url=env.get("FRONTEND_URL", "").strip().rstrip("/"),
             google_client_id=env.get("GOOGLE_CLIENT_ID", "").strip(),
             google_client_secret=env.get("GOOGLE_CLIENT_SECRET", "").strip(),
+            microsoft_client_id=env.get("MICROSOFT_CLIENT_ID", "").strip(),
+            microsoft_client_secret=env.get("MICROSOFT_CLIENT_SECRET", "").strip(),
             token_encryption_key=env.get("TOKEN_ENCRYPTION_KEY", "").strip(),
         )

@@ -7,4 +7,4 @@ from blades.config import Settings
 
 load_dotenv()
 
-app = create_app(Settings.from_env())
+app = create_app(Settings.from_env(), auto_sync=True)
