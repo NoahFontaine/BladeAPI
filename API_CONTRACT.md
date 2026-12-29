@@ -22,7 +22,7 @@ All JSON fields are `snake_case`. Ids are strings in `id` (never `_id`).
 - Only the owner may create, edit or delete their workouts and events, coaches included.
 
 ## Users
-User: `{id, name, email, email_verified, squad, role, photo_url}`
+User: `{id, name, email, email_verified, squad, role, member, photo_url}`
 - `email` and `email_verified` are null unless the caller is that user or a coach. The app warns a coach before promoting someone
   whose email is not verified (not refused, because Firebase often leaves Microsoft emails unverified).
 - `name` is 1 to 100 characters after trimming. A longer name from a token is cut to 100; a longer one in a body is a 422.
@@ -35,6 +35,19 @@ User: `{id, name, email, email_verified, squad, role, photo_url}`
 - `GET /users` -> [User] visible to the caller
 - `PATCH /users/{id}/role` `{role}` -> User. Coaches only; a coach cannot demote themselves,
   and a `COACH_EMAILS` coach cannot be demoted (409).
+
+## Club membership (invite code)
+- New users have `member: false`. Until they join, every protected endpoint except `GET/PUT/PATCH /me` and `POST /join` returns 403
+  with detail `Enter your club's invite code first`. `PATCH /me` with a `squad` is also a 403 until then.
+- Coaches (listed or promoted) are always members. Only members can be promoted.
+- Non-members and their data never appear in anyone else's lists, and their calendars are not synced.
+- There is one club code: 10 random characters without look-alikes, shown as `XXXXX-XXXXX`. Matching ignores case, spaces and dashes.
+  It is created on first use, and replacing it stops the old one at once without affecting existing members.
+- `POST /join` `{code}` -> User. Wrong code: 403 `That invite code isn't right`. After 10 wrong tries in an hour by one user: 429.
+  Already a member: returns the User unchanged.
+- `GET /invite` -> `{code}`, coaches only. `POST /invite/rotate` -> `{code}`, coaches only.
+- `DELETE /users/{id}/membership` -> 204, coaches only. Removes membership, squad and any promotion; keeps the person's own data.
+  409 for yourself or a `COACH_EMAILS` coach. The app suggests replacing the code afterwards.
 
 ## Workouts
 Workout: `{id, user: {id, name}, squad, date, sport, type, duration, intensity, distance, notes}`
