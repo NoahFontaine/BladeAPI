@@ -5,7 +5,7 @@ from pymongo.errors import DuplicateKeyError
 
 from .auth import DB, Claims, Coach, Config, CurrentUser, email_fields, is_coach, is_listed_coach
 from .config import Settings
-from .db import MEMBER, object_id
+from .db import MEMBER, delete_connections, object_id
 from .models import NAME_LENGTH, MeIn, MePatch, RoleIn, UserOut
 
 router = APIRouter(tags=["users"])
@@ -110,7 +110,7 @@ async def remove_member(user_id: str, coach: Coach, db: DB, settings: Config) ->
     # In this order: a calendar connect in progress checks membership after it saves (see calendars.py),
     # so either it notices the removal or its connection is deleted here.
     await update_member(target_id, {"member": False, "promoted": False, "squad": None}, db)
-    await db.calendar_connections.delete_many({"user_id": target_id})
+    await delete_connections(db, {"user_id": target_id})
 
 
 async def find_member(user_id: ObjectId, db: DB) -> dict:

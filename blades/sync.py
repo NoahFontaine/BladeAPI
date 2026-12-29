@@ -9,6 +9,7 @@ and the connection are still the same, so a sync cannot bring back a disconnecte
 import asyncio
 import logging
 import random
+import secrets
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from pymongo.errors import PyMongoError
 from .clock import Clock
 from .config import Settings
 from .db import MEMBER
+from .hidden import affects
 from .providers import AccessRevoked, Provider, ProviderError, Tokens
 
 log = logging.getLogger(__name__)
@@ -40,6 +42,11 @@ LEASE = timedelta(seconds=60)  # longer than a sync can take; only matters if th
 class Result:
     connection: dict | None  # as it is now; None if disconnected
     error: str | None = None
+
+
+def random_id() -> ObjectId:
+    """Ordinary ids count up, so a gap would tell others that a synced time was hidden."""
+    return ObjectId(secrets.token_bytes(12))
 
 
 def not_after(now: datetime) -> dict:
@@ -113,7 +120,7 @@ class Syncer:
             return await self._finish(connection, changes, str(error))
 
         success = {
-            "busy": [{"_id": ObjectId(), "start": s, "end": e, "all_day": all_day} for s, e, all_day in blocks],
+            "busy": [{"_id": random_id(), "start": s, "end": e, "all_day": all_day} for s, e, all_day in blocks],
             "last_synced_at": now,
             "last_error": None,
             "last_failed_at": None,
@@ -121,7 +128,25 @@ class Syncer:
             "blocked_until": None,
             "next_sync_at": now + INTERVAL * self._jitter(),
         }
-        return await self._finish(connection, success)
+        result = await self._finish(connection, success)
+        if result.connection and result.connection.get("lease") == connection["lease"]:  # it was saved
+            try:
+                await self._expire_hidden_times(connection, success["busy"], now)
+            except PyMongoError as error:  # the next sync does it
+                log.warning("Could not expire hidden times: %s", type(error).__name__)
+        return result
+
+    async def _expire_hidden_times(self, connection: dict, busy: list[dict], now: datetime) -> None:
+        """Let MongoDB delete the ones that have left the sync window and hide nothing any more.
+
+        Doing it here and not by age alone matters: without syncs the old busy times stay stored, and
+        an Outlook event that started long ago is synced whole. Neither may show up again.
+        """
+        # One more day, because all-day events have no time zone
+        old = {"connection_id": connection["_id"], "end": {"$lte": now - DAYS_BACK - timedelta(days=1)}}
+        useless = [h["_id"] async for h in self._db.hidden_times.find(old) if not any(affects(h, b) for b in busy)]
+        if useless:
+            await self._db.hidden_times.update_many({"_id": {"$in": useless}}, {"$set": {"expires_at": now}})
 
     def _failure(
         self, connection: dict, error: str, automatic: bool, retry_after: timedelta | None = None

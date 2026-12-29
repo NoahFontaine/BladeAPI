@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pymongo import AsyncMongoClient
 from pymongo.errors import PyMongoError
 
-from . import calendars, club, events, users, workouts
+from . import calendars, club, events, hidden, users, workouts
 from .auth import guard
 from .clock import Clock
 from .config import Settings
@@ -61,6 +61,7 @@ def create_app(settings: Settings, auto_sync: bool = False) -> FastAPI:
     app.include_router(club.router)
     app.include_router(workouts.router)
     app.include_router(events.router)
+    app.include_router(hidden.router)
     app.include_router(calendars.router)
 
     @app.get("/")

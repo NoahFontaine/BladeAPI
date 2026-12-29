@@ -2,10 +2,11 @@
 
 Manual and imported events are documents in `events`. Synced ones live inside their
 `calendar_connections` document (see calendars.py), so a sync can replace them in one step.
+Times their owner has hidden (see hidden.py) are cut out of them on every read.
 An event's squad is its owner's current squad, looked up on every read.
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, timedelta
 from typing import Annotated, Any
 
 from bson import ObjectId
@@ -18,7 +19,19 @@ from pymongo.errors import BulkWriteError
 from .auth import DB, Config, CurrentUser, can_see_squad, resolve_scope
 from .config import Settings
 from .db import MEMBER, insert_once, object_id
-from .models import BUSY, EventCreate, EventIn, EventOut, ImportIn, ImportOut, Owner, Scope, parse_instant
+from .hidden import hidden_by_connection, visible_pieces
+from .models import (
+    BUSY,
+    EventCreate,
+    EventIn,
+    EventOut,
+    ImportIn,
+    ImportOut,
+    Owner,
+    Scope,
+    parse_instant,
+    time_out,
+)
 
 router = APIRouter(prefix="/events", tags=["events"])
 
@@ -28,10 +41,6 @@ SYNCED = {"title": BUSY, "notes": None}  # nothing else is known about a synced 
 DUPLICATE_KEY = 11000
 
 Instant = Annotated[str, AfterValidator(parse_instant)]
-
-
-def time_out(value: datetime, all_day: bool) -> str:
-    return value.date().isoformat() if all_day else value.isoformat().replace("+00:00", "Z")
 
 
 def event_out(event: dict, owner_name: str, viewer: dict) -> EventOut:
@@ -83,15 +92,27 @@ async def list_events(
         ]
     }
     events = await db.events.find(owned | overlaps).to_list()
-    synced = await db.calendar_connections.aggregate(
+    blocks = await db.calendar_connections.aggregate(
         [
             {"$match": owned},
             {"$unwind": "$busy"},
-            {"$replaceWith": {"$mergeObjects": ["$busy", {"user_id": "$user_id", "source": "$provider"}]}},
+            {
+                "$replaceWith": {
+                    "$mergeObjects": ["$busy", {"user_id": "$user_id", "source": "$provider", "connection_id": "$_id"}]
+                }
+            },
             {"$match": overlaps},
         ]
     )
-    events += [SYNCED | event async for event in synced]
+    synced = [SYNCED | block async for block in blocks]
+    hidden = await hidden_by_connection({block["connection_id"] for block in synced}, db)
+
+    def in_range(event: dict) -> bool:
+        first, last = (local_start, local_end) if event["all_day"] else (start, end)
+        return event["start"] < last and event["end"] > first
+
+    for block in synced:
+        events += filter(in_range, visible_pieces(block, hidden.get(block["connection_id"], [])))
     events.sort(key=lambda e: (e["start"], e["_id"]))
     return [event_out(e, names[e["user_id"]], user) for e in events]
 
@@ -184,11 +205,16 @@ async def editable_event(event_id: str, user: dict, db: DB, settings: Settings) 
 
 
 async def find_event(event_id: ObjectId, db: DB) -> dict | None:
+    """Finds synced events only as they are shown, so a hidden one is as absent as one that never existed."""
     if event := await db.events.find_one({"_id": event_id}):
         return event
-    connection = await db.calendar_connections.find_one(
-        {"busy._id": event_id}, {"user_id": 1, "provider": 1, "busy.$": 1}
-    )
-    if connection is None:
-        return None
-    return SYNCED | connection["busy"][0] | {"user_id": connection["user_id"], "source": connection["provider"]}
+    with_hidden = await db.hidden_times.distinct("connection_id")
+    candidates = {"$or": [{"busy._id": event_id}, {"_id": {"$in": with_hidden}}]}
+    connections = await db.calendar_connections.find(candidates, {"user_id": 1, "provider": 1, "busy": 1}).to_list()
+    hidden = await hidden_by_connection({c["_id"] for c in connections}, db)
+    for connection in connections:
+        for block in connection["busy"]:
+            for piece in visible_pieces(block, hidden.get(connection["_id"], [])):
+                if piece["_id"] == event_id:
+                    return SYNCED | piece | {"user_id": connection["user_id"], "source": connection["provider"]}
+    return None

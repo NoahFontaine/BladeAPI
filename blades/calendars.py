@@ -9,7 +9,7 @@ import asyncio
 import hashlib
 import secrets
 from datetime import datetime, timedelta
-from typing import Annotated, Literal
+from typing import Annotated
 
 from bson import ObjectId
 from fastapi import APIRouter, HTTPException, Request
@@ -19,14 +19,13 @@ from pymongo.errors import DuplicateKeyError
 
 from .auth import DB, Config, CurrentUser
 from .config import Settings
-from .db import MEMBER
-from .events import time_out
+from .db import MEMBER, delete_connections
+from .models import ProviderName, time_out
 from .providers import AccessRevoked, ConsentRequired, Provider, ProviderError, Tokens
 from .sync import INTERVAL, encrypt
 
 router = APIRouter(prefix="/calendar", tags=["calendar"])
 
-ProviderName = Literal["google", "outlook"]
 STATE_LIFETIME = timedelta(minutes=10)
 SYNC_GAP = timedelta(seconds=60)
 MAX_WAIT = timedelta(seconds=30)  # for another sync of the same calendar
@@ -127,7 +126,7 @@ async def complete(
 
     connection = await save_connection(db, settings, user["_id"], provider, tokens, now)
     if not await db.users.count_documents(MEMBER | {"_id": user["_id"]}):  # removed by a coach meanwhile
-        await db.calendar_connections.delete_many({"user_id": user["_id"]})
+        await delete_connections(db, {"user_id": user["_id"]})
         raise HTTPException(403, "You are no longer a member of this club")
     # The calendar is connected now, so a failed first sync is reported in last_error, not as a failed request.
     result = await request.app.state.syncer.run(connection, tokens)
@@ -203,4 +202,4 @@ async def sync_now(provider: ProviderName, request: Request, user: CurrentUser, 
 
 @router.delete("/{provider}", status_code=204)
 async def disconnect(provider: ProviderName, user: CurrentUser, db: DB) -> None:
-    await db.calendar_connections.delete_one({"user_id": user["_id"], "provider": provider})
+    await delete_connections(db, {"user_id": user["_id"], "provider": provider})

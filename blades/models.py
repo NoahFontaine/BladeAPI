@@ -17,6 +17,7 @@ Squad = Literal["M1", "M2", "M3", "M4", "W1", "W2", "W3", "W4"]
 SQUADS = get_args(Squad)
 Role = Literal["athlete", "coach"]
 Scope = Literal["me", "squad", "all"]
+ProviderName = Literal["google", "outlook"]
 
 NAME_LENGTH = 100
 
@@ -109,9 +110,11 @@ NOTES_LENGTH = 5000
 BUSY = "Busy"
 
 
-class EventIn(BaseModel):
-    title: Annotated[Annotated[str, StringConstraints(max_length=TITLE_LENGTH)] | None, BlankAsNone] = None
-    notes: Annotated[str, StringConstraints(max_length=NOTES_LENGTH)] | None = None
+def time_out(value: datetime, all_day: bool) -> str:
+    return value.date().isoformat() if all_day else value.isoformat().replace("+00:00", "Z")
+
+
+class Times(BaseModel):
     start: str
     end: str
     all_day: Annotated[bool, Field(strict=True)]
@@ -130,6 +133,11 @@ class EventIn(BaseModel):
         # MongoDB keeps milliseconds
         times = (parse_instant(v).astimezone(UTC) for v in (self.start, self.end))
         return tuple(t.replace(microsecond=t.microsecond // 1000 * 1000) for t in times)
+
+
+class EventIn(Times):
+    title: Annotated[Annotated[str, StringConstraints(max_length=TITLE_LENGTH)] | None, BlankAsNone] = None
+    notes: Annotated[str, StringConstraints(max_length=NOTES_LENGTH)] | None = None
 
     def stored(self) -> dict:
         start, end = self.times()

@@ -26,6 +26,11 @@ async def prepare_indexes(db: AsyncDatabase) -> None:
     await unique_per_user(db.events, "uid")
     await db.calendar_connections.create_index([("user_id", 1), ("provider", 1)], unique=True)
     await db.calendar_states.create_index("expires_at", expireAfterSeconds=0)
+    await db.hidden_times.create_index(
+        [("connection_id", 1), ("start", 1), ("end", 1), ("all_day", 1)], unique=True
+    )
+    await db.hidden_times.create_index("user_id")
+    await db.hidden_times.create_index("expires_at", expireAfterSeconds=0)  # set by sync.py once it is too old
 
 
 async def unique_per_user(collection: AsyncCollection, field: str) -> None:
@@ -49,6 +54,16 @@ async def insert_once(collection: AsyncCollection, document: dict) -> tuple[dict
     if existing is None:
         raise HTTPException(409, "This was deleted a moment ago, try again")
     return existing, False
+
+
+async def delete_connections(db: AsyncDatabase, owner: dict) -> None:
+    """Delete the connections of `owner` ({"user_id"}, maybe with {"provider"}) and everything hidden in them."""
+    await db.calendar_connections.delete_many(owner)
+    # Only what belongs to deleted connections, also from an earlier attempt that broke off here. A deleted
+    # connection's id never comes back, so this cannot touch a calendar that is being connected again.
+    used = await db.hidden_times.distinct("connection_id", owner)
+    alive = await db.calendar_connections.distinct("_id", {"_id": {"$in": used}})
+    await db.hidden_times.delete_many({"connection_id": {"$in": [i for i in used if i not in alive]}})
 
 
 def object_id(value: str) -> ObjectId:
