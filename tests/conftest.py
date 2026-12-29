@@ -1,0 +1,116 @@
+import json
+import os
+import time
+import uuid
+
+import httpx
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
+from pymongo import MongoClient
+
+from blades.app import create_app
+from blades.config import Settings
+from blades.tokens import TokenVerifier
+
+MONGO_URI = os.environ.get("TEST_MONGO_URI", "mongodb://127.0.0.1:27117")
+PROJECT = "test-project"
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+def make_token(uid="alice", key=KEY, kid="key-1", algorithm="RS256", **claims):
+    now = int(time.time())
+    payload = {
+        "sub": uid,
+        "aud": PROJECT,
+        "iss": f"https://securetoken.google.com/{PROJECT}",
+        "iat": now - 60,
+        "exp": now + 3600,
+        "email": f"{uid}@example.com",
+        "email_verified": True,
+        "name": str(uid).title(),
+    } | claims
+    return jwt.encode({k: v for k, v in payload.items() if v is not None}, key, algorithm, headers={"kid": kid})
+
+
+def auth(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+class FakeGoogle:
+    """Stands in for Google's public key endpoint."""
+
+    def __init__(self):
+        self.calls = 0
+        self.down = False
+
+    def __call__(self, request):
+        self.calls += 1
+        if self.down:
+            raise httpx.ConnectError("down")
+        jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(KEY.public_key()))
+        return httpx.Response(200, json={"keys": [jwk | {"kid": "key-1", "alg": "RS256", "use": "sig"}]})
+
+
+@pytest.fixture
+def db():
+    client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=3000)
+    name = f"blades_test_{uuid.uuid4().hex}"
+    yield client[name]
+    client.drop_database(name)
+    client.close()
+
+
+@pytest.fixture
+def settings(db):
+    return Settings(
+        mongo_uri=MONGO_URI,
+        db_name=db.name,
+        firebase_project_id=PROJECT,
+        allowed_origins=("https://app.example",),
+        coach_emails=frozenset({"coach@example.com"}),
+    )
+
+
+@pytest.fixture
+def google():
+    return FakeGoogle()
+
+
+@pytest.fixture
+def client(settings, google):
+    app = create_app(settings)
+    app.state.verifier = TokenVerifier(PROJECT, transport=httpx.MockTransport(google))
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+class Person:
+    """A signed-in user."""
+
+    def __init__(self, client, uid, squad=None, **claims):
+        self.client = client
+        self.headers = auth(make_token(uid, **claims))
+        self.profile = self("PUT", "/me").json()
+        if squad:
+            self.profile = self("PATCH", "/me", json={"squad": squad}).json()
+        self.id = self.profile["id"]
+
+    def __call__(self, method, path, **kwargs):
+        return self.client.request(method, path, headers=self.headers, **kwargs)
+
+    def add_workout(self, **fields):
+        workout = {"date": "2026-01-10", "sport": "Row", "type": "UT2", "duration": 60} | fields
+        return self("POST", "/workouts", json=workout)
+
+    def workouts(self, query=""):
+        response = self("GET", f"/workouts{query}")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+
+@pytest.fixture
+def person(client):
+    return lambda uid, squad=None, **claims: Person(client, uid, squad, **claims)

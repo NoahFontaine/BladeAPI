@@ -1,0 +1,161 @@
+import time
+
+import jwt
+import pytest
+from conftest import KEY, OTHER_KEY, PROJECT, auth, make_token
+from fastapi.testclient import TestClient
+
+from blades.app import create_app
+from blades.config import Settings
+from blades.tokens import TokenVerifier
+
+PUBLIC = {("GET", "/"), ("GET", "/health")}
+SOME_ID = "0" * 24
+
+
+def routes(app):
+    for route in app.routes:
+        for method in route.methods:
+            yield method, route.path
+
+
+def bad_tokens():
+    now = int(time.time())
+    payload = jwt.decode(make_token(), options={"verify_signature": False})
+    return {
+        "garbage": "garbage",
+        "three garbage parts": "a.b.c",
+        "expired": make_token(exp=now - 60, iat=now - 4000),
+        "wrong audience": make_token(aud="other-project"),
+        "wrong issuer": make_token(iss="https://securetoken.google.com/other-project"),
+        "wrong signature": make_token(key=OTHER_KEY),
+        "unknown key id": make_token(kid="key-2"),
+        "issued in the future": make_token(iat=now + 600),
+        "no expiry": make_token(exp=None),
+        "no sub": make_token(uid=None),
+        "empty sub": make_token(uid=""),
+        "unsigned": jwt.encode(payload, None, "none"),
+        "unsigned with key id": jwt.encode(payload, None, "none", headers={"kid": "key-1"}),
+        "HS256": jwt.encode(payload, "x" * 32, "HS256", headers={"kid": "key-1"}),
+    }
+
+
+def test_expected_routes_exist(client):
+    assert set(routes(client.app)) == PUBLIC | {
+        ("PUT", "/me"),
+        ("GET", "/me"),
+        ("PATCH", "/me"),
+        ("GET", "/users"),
+        ("PATCH", "/users/{user_id}/role"),
+        ("GET", "/workouts"),
+        ("POST", "/workouts"),
+        ("DELETE", "/workouts/{workout_id}"),
+    }
+
+
+@pytest.mark.parametrize("bad", [None, *bad_tokens()])
+def test_every_protected_route_rejects_bad_tokens(client, db, bad):
+    headers = {} if bad is None else auth(bad_tokens()[bad])
+    for method, path in set(routes(client.app)) - PUBLIC:
+        path = path.format(user_id=SOME_ID, workout_id=SOME_ID)
+        response = client.request(method, path, headers=headers, json={} if method != "GET" else None)
+        assert response.status_code == 401, (method, path)
+        assert isinstance(response.json()["detail"], str)
+    assert db.users.count_documents({}) == 0
+
+
+def test_public_routes(client, google):
+    assert client.get("/").status_code == 200
+    assert client.get("/health").json() == {"status": "ok"}
+    assert google.calls == 0
+
+
+def test_public_keys_are_cached_and_made_up_key_ids_do_not_cause_fetches(client, google):
+    for _ in range(3):
+        assert client.put("/me", headers=auth(make_token())).status_code == 200
+        assert client.get("/me", headers=auth(make_token(kid="made-up"))).status_code == 401
+    assert google.calls == 1
+
+
+def test_key_outage(client, google):
+    google.down = True
+    assert client.get("/me", headers=auth(make_token())).status_code == 503
+
+    verifier = client.app.state.verifier
+    google.down, verifier._tried_at = False, float("-inf")
+    assert client.put("/me", headers=auth(make_token())).status_code == 200
+
+    # Once fetched, keys keep working while Google is down.
+    google.down, verifier._tried_at, verifier._fetched_at = True, float("-inf"), float("-inf")
+    assert client.get("/me", headers=auth(make_token())).status_code == 200
+    assert google.calls == 3
+
+
+def test_emulator_mode_accepts_unsigned_tokens_for_its_own_project_only(settings):
+    app = create_app(settings)
+    app.state.verifier = TokenVerifier(PROJECT, emulator=True)
+    now = int(time.time())
+    with TestClient(app) as client:
+
+        def status(key=None, algorithm="none", **claims):
+            token = make_token(key=key, algorithm=algorithm, **claims)
+            return client.put("/me", headers=auth(token)).status_code
+
+        assert status() == 200
+        assert status(aud="other-project") == 401
+        assert status(iss="other") == 401
+        assert status(exp=now - 60) == 401
+        assert status(uid="") == 401
+        assert status(key=KEY, algorithm="RS256") == 401
+
+
+ENV = {
+    "MONGO_URI": "mongodb://x",
+    "DB_NAME": "x",
+    "FIREBASE_PROJECT_ID": "x",
+    "ALLOWED_ORIGINS": "https://a.example/, http://localhost:5173",
+    "COACH_EMAILS": " Coach@Example.com ,,",
+}
+
+
+def test_settings():
+    settings = Settings.from_env(ENV | {"RENDER": "true"})
+    assert settings.allowed_origins == ("https://a.example", "http://localhost:5173")
+    assert settings.coach_emails == {"coach@example.com"}
+    assert settings.auth_emulator is False
+    assert Settings.from_env(ENV | {"FIREBASE_AUTH_EMULATOR_HOST": "127.0.0.1:9099"}).auth_emulator is True
+
+
+def test_refuses_to_start_with_emulator_on_render():
+    with pytest.raises(RuntimeError, match="Render"):
+        Settings.from_env(ENV | {"FIREBASE_AUTH_EMULATOR_HOST": "127.0.0.1:9099", "RENDER": "true"})
+
+
+@pytest.mark.parametrize("name", ["MONGO_URI", "DB_NAME", "FIREBASE_PROJECT_ID", "ALLOWED_ORIGINS"])
+def test_required_settings(name):
+    with pytest.raises(RuntimeError, match=name):
+        Settings.from_env(ENV | {name: " "})
+
+
+def test_wildcard_origin_refused():
+    with pytest.raises(RuntimeError, match="wildcard"):
+        Settings.from_env(ENV | {"ALLOWED_ORIGINS": "*"})
+
+
+def test_cors(client):
+    def preflight(origin):
+        headers = {
+            "Origin": origin,
+            "Access-Control-Request-Method": "PATCH",
+            "Access-Control-Request-Headers": "authorization,content-type",
+        }
+        return client.options("/me", headers=headers)
+
+    allowed = preflight("https://app.example")
+    assert allowed.status_code == 200
+    assert allowed.headers["access-control-allow-origin"] == "https://app.example"
+    assert "access-control-allow-origin" not in preflight("https://evil.example").headers
+    # Errors need the header too, or the app cannot read them.
+    unauthorized = client.get("/me", headers={"Origin": "https://app.example"})
+    assert unauthorized.status_code == 401
+    assert unauthorized.headers["access-control-allow-origin"] == "https://app.example"
