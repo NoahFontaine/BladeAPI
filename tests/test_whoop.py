@@ -39,6 +39,8 @@ class FakeWhoop:
         self.scope = "read:workout offline"
         self.leave_out = []
         self.before = None  # an async function that runs before each answer
+        self.after = None  # and one that runs when the answer is on its way
+        self.requests = []
 
     def add(self, name, days_ago=0.0, minutes=60, **fields):
         start = self.clock.now() - timedelta(days=days_ago, hours=2)
@@ -58,8 +60,15 @@ class FakeWhoop:
         return workout
 
     async def __call__(self, request):
+        self.requests.append((request.method, str(request.url.copy_with(query=None))))
         if self.before:
             await self.before(request)
+        response = self.answer(request)
+        if self.after:
+            await self.after(request)
+        return response
+
+    def answer(self, request):
         if response := self.broken(request):
             return response
         url = str(request.url.copy_with(query=None))
@@ -587,6 +596,25 @@ def test_workouts_leave_after_90_days(connected, whoop, clock, tick):
     assert ids(alice) == []
 
 
+def test_a_start_edited_across_the_border_of_recent_ones(connected, whoop, clock, tick):
+    """8 days ago is still fetched by a recent sync, though that replaces the last 7 days only."""
+    row = whoop.add("alice", days_ago=3)
+    whoop.add("alice", days_ago=20)
+    alice = connected("alice")
+    [workout, other] = ids(alice)
+    for days_ago in (8, 2, 8.5, 6, 20, 1):
+        start = clock.now() - timedelta(days=days_ago, hours=2)
+        row["start"], row["end"] = start.isoformat(), (start + timedelta(hours=1)).isoformat()
+        clock.advance(minutes=67)
+        assert len(tick()) == 1
+        shown = {w["id"]: w["date"] for w in alice.workouts()}
+        assert len(alice.workouts()) == len(shown)
+        if days_ago == 20:  # out of reach of a recent sync, so it looks deleted until the next full one
+            assert set(shown) == {other}
+        else:
+            assert shown[workout] == start.date().isoformat() and len(shown) == 2
+
+
 @pytest.mark.parametrize("zone", ["-12:00", "+14:00"])
 def test_far_time_zones_neither_lose_nor_repeat_workouts(connected, whoop, clock, tick, zone):
     for hours in range(0, 24 * 12, 5):
@@ -641,10 +669,36 @@ def test_many_due_connections_are_spread_over_rounds(client, whoop, tick, connec
     clock.advance(hours=2)
     whoop.broken = lambda r: httpx.Response(500)
     synced = []
-    for _ in range(4):
+    for _ in range(5):
         tick()
         synced.append(db.fitness_connections.count_documents({"failures": 1}))
-    assert synced == [10, 20, 25, 25]
+    assert synced == [6, 12, 18, 24, 25]
+
+
+def test_requests_per_minute_after_a_long_sleep(client, whoop, tick, connected, clock, db):
+    """Two rounds can fall into one minute, and WHOOP allows 100 requests in it."""
+    for n in range(270):
+        whoop.add("p0", days_ago=n / 3)
+    people = [f"p{n}" for n in range(12)]
+    for name in people:
+        whoop.accounts[name] = whoop.accounts["p0"]
+        connected(name)
+
+    def rounds():
+        counts = []
+        while db.fitness_connections.count_documents({"last_synced_at": {"$lt": clock.now()}}):
+            whoop.requests.clear()
+            tick()
+            counts.append(len(whoop.requests))
+        assert all(a + b <= 90 for a, b in zip(counts, counts[1:], strict=False)), counts
+        return counts
+
+    clock.advance(days=5)  # everyone needs a full sync
+    assert len(rounds()) == 6
+    clock.advance(hours=2)  # and here half of them
+    half = [c["_id"] for c in db.fitness_connections.find().limit(6)]
+    db.fitness_connections.update_many({"_id": {"$in": half}}, {"$set": {"full_synced_at": None}})
+    assert len(rounds()) == 3
 
 
 def test_calendars_and_whoop_sync_side_by_side(settings, google, whoop, clock, db):
@@ -880,26 +934,64 @@ def test_removal_while_connecting(client, whoop, coach, db):
     assert (db.fitness_connections.count_documents({}), whoop.revoked) == (0, ["alice"])
 
 
-@pytest.mark.parametrize("during", ["POST", "GET"])
-def test_disconnect_during_a_sync(connected, whoop, clock, client, db, during):
+def wait_until(condition):
+    give_up = time.monotonic() + 5
+    while not condition():
+        assert time.monotonic() < give_up, "waited too long"
+        time.sleep(0.005)
+
+
+class Pause:
+    """Holds the first matching request until the test lets it go."""
+
+    def __init__(self, method, url):
+        self.wanted, self.reached, self.go_on = (method, url), False, False
+
+    async def __call__(self, request):
+        if not self.reached and (request.method, str(request.url.copy_with(query=None))) == self.wanted:
+            self.reached = True
+            while not self.go_on:
+                await asyncio.sleep(0.002)
+
+
+@pytest.mark.parametrize("where", ["before", "after"])
+@pytest.mark.parametrize("method, url", [("POST", Whoop.TOKEN_URL), ("GET", Whoop.WORKOUTS_URL)])
+def test_disconnect_during_a_sync(connected, whoop, clock, db, where, method, url):
     """The sync neither brings anything back nor leaves the access at WHOOP behind."""
     whoop.add("alice")
     alice = connected("alice")
-    owner = db.fitness_connections.find_one({}, {"user_id": 1})["user_id"]
     clock.advance(minutes=5)
-    done = []
-
-    async def disconnect(request):
-        if request.method == during and not done:
-            done.append(1)
-            deleted = await client.app.state.db.fitness_connections.find_one_and_delete({"user_id": owner})
-            if during == "GET":  # what DELETE /fitness/whoop does next; in the other case the sync got there first
-                await client.app.state.syncer.revoke(deleted)
-
-    whoop.before = disconnect
-    response = alice("POST", "/fitness/whoop/sync")
+    pause = Pause(method, url)
+    setattr(whoop, where, pause)
+    with ThreadPoolExecutor(2) as pool:
+        syncing = pool.submit(alice, "POST", "/fitness/whoop/sync")
+        wait_until(lambda: pause.reached)
+        assert alice("DELETE", "/fitness/whoop").status_code == 204
+        pause.go_on = True
+        response = syncing.result()
     assert (response.status_code, response.json()["detail"]) == (404, "WHOOP was disconnected")
     assert (db.fitness_connections.count_documents({}), whoop.revoked, whoop.valid) == (0, ["alice"], {})
+
+
+@pytest.mark.parametrize("where", ["before", "after"])
+@pytest.mark.parametrize("removed", [False, True])
+def test_reconnecting_while_the_old_access_is_revoked(connected, whoop, coach, db, where, removed):
+    whoop.add("alice")
+    alice = connected("alice")
+    pause = Pause("POST", Whoop.TOKEN_URL)
+    setattr(whoop, where, pause)
+    with ThreadPoolExecutor(2) as pool:
+        if removed:
+            disconnecting = pool.submit(coach, "DELETE", f"/users/{alice.id}/membership")
+        else:
+            disconnecting = pool.submit(alice, "DELETE", "/fitness/whoop")
+        wait_until(lambda: pause.reached)
+        db.users.update_one({"firebase_uid": "alice"}, {"$set": {"member": True}})
+        assert complete(alice, start(alice), "alice").json()["connected"] is True
+        pause.go_on = True
+        assert disconnecting.result().status_code == 204
+    assert (status(alice)["connected"], len(ids(alice))) == (True, 1)
+    assert ("DELETE", Whoop.REVOKE_URL) not in whoop.requests
 
 
 def test_reconnecting_during_a_sync_keeps_the_new_access(connected, whoop, clock, client, db):

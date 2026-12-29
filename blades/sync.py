@@ -134,24 +134,26 @@ class Syncer:
             tokens = await provider.refresh(decrypt(self._settings, connection["refresh_token"]))
         if tokens.refresh:  # replaces the old one; stored before anything else can fail
             saved = await self._save(connection, {"refresh_token": encrypt(self._settings, tokens.refresh)})
-            kind = KIND_OF[connection["provider"]]
-            if kind is FITNESS and not saved:
-                owner = {"user_id": connection["user_id"], "provider": connection["provider"]}
-                if not await self._db[kind.collection].count_documents(owner):
-                    # Disconnected a moment ago, with a refresh token that this sync had just used up.
-                    await self.revoke(connection, tokens)
-                    raise ProviderError("Disconnected")  # never shown, see _finish
+            if not saved and KIND_OF[connection["provider"]] is FITNESS:
+                # Probably disconnected a moment ago, with a refresh token that this sync had just used up.
+                await self.revoke(connection, tokens)
+                raise ProviderError("Disconnected")  # never shown, see _finish
         return tokens
 
     async def revoke(self, connection: dict, tokens: Tokens | None = None) -> None:
-        """End the access at the provider too, as far as possible. For connections that were already deleted here."""
+        """End the access at the provider too, as far as possible, for a connection that was deleted here.
+
+        Not if the user has connected again meanwhile, because that would end the new access as well.
+        """
         provider = self._providers.get(connection["provider"])
         if provider is None or connection["needs_reconnect"]:
             return
         try:
             async with asyncio.timeout(REVOKE_TIMEOUT):
                 tokens = tokens or await provider.refresh(decrypt(self._settings, connection["refresh_token"]))
-                await provider.revoke(tokens.access)
+                again = {"user_id": connection["user_id"], "provider": connection["provider"]}
+                if not await self._db.fitness_connections.count_documents(again):
+                    await provider.revoke(tokens.access)
         except Exception as error:
             log.warning("Could not revoke access to %s: %s", connection["provider"], type(error).__name__)
 
@@ -207,16 +209,18 @@ class Syncer:
         members = [user["_id"] async for user in self._db.users.find(MEMBER, {"_id": 1})]
         async with asyncio.TaskGroup() as group:
             for kind in KINDS:
+                now = self._clock.now()
                 due = {
                     "user_id": {"$in": members},
                     "provider": {"$in": [name for name in kind.providers if name in self._providers]},
                     "needs_reconnect": False,
-                    "next_sync_at": not_after(self._clock.now()),
+                    "next_sync_at": not_after(now),
                 }
-                found = self._db[kind.collection].find(due, {"grant": 1, "provider": 1})
                 slots = asyncio.Semaphore(CONCURRENCY)
-                for connection in await found.sort("next_sync_at", 1).limit(kind.per_round).to_list():
-                    group.create_task(self._sync_one(connection, slots))
+                for which, limit in kind.round(now):
+                    found = self._db[kind.collection].find(due | which, {"grant": 1, "provider": 1})
+                    for connection in await found.sort("next_sync_at", 1).limit(limit).to_list():
+                        group.create_task(self._sync_one(connection, slots))
 
     async def _sync_one(self, connection: dict, slots: asyncio.Semaphore) -> None:
         async with slots:

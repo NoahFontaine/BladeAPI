@@ -115,7 +115,10 @@ async def finish_connecting(name: str, body: CompleteIn, request: Request, user:
 
 async def delete_fitness(request: Request, db: DB, owner: dict) -> None:
     """Delete the fitness connections of `owner` ({"user_id"}, maybe with {"provider"}), then revoke the access."""
-    while connection := await db.fitness_connections.find_one_and_delete(owner, projection={"workouts": 0}):
+    # Looked up only once: a connection made while WHOOP is being asked is a new one, and stays.
+    found = await db.fitness_connections.distinct("_id", owner)
+    deleted = [await db.fitness_connections.find_one_and_delete({"_id": i}, projection={"workouts": 0}) for i in found]
+    for connection in filter(None, deleted):
         await request.app.state.syncer.revoke(connection)
 
 

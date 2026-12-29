@@ -29,7 +29,6 @@ class Calendars:
     collection = "calendar_connections"
     copy = "busy"  # the field with the synced data
     interval = timedelta(minutes=15)
-    per_round = 0  # no limit
     # For messages: "This calendar is not connected", "The calendar took too long", "This calendar link has expired"
     this, the, link = "This calendar", "The calendar", "This calendar link"
     ended = "Access to this calendar has ended. Connect it again"
@@ -42,6 +41,10 @@ class Calendars:
 
     def on_connect(self) -> dict:
         return {}
+
+    def round(self, now: datetime) -> list[tuple[dict, int]]:
+        """Which of the due connections to sync in one round, and at most how many of them. 0 is no limit."""
+        return [({}, 0)]
 
     async def fetch(
         self, db: AsyncDatabase, provider: CalendarProvider, access_token: str, connection: dict, now: datetime
@@ -78,7 +81,9 @@ class Fitness:
     # one page of 25 workouts for the last days, so 48 requests a day per person, and the full window once a day
     # some 10 more. That leaves room for well over 100 people.
     interval = timedelta(hours=1)
-    per_round = 10  # so that many connections due at once stay below the limit per minute
+    # Connections per round of automatic sync, which is about a minute. With 3 workouts a day, a full sync takes 13
+    # requests and a recent one 3, so even two rounds within a minute stay below 100, with room for manual syncs.
+    FULL_PER_ROUND, RECENT_PER_ROUND = 2, 6
     this, the, link = "WHOOP", "WHOOP", "This WHOOP link"
     ended = "Access to WHOOP has ended. Connect it again"
 
@@ -96,6 +101,13 @@ class Fitness:
     def on_connect(self) -> dict:
         return {"full_synced_at": None}  # it may be another WHOOP account now
 
+    def round(self, now: datetime) -> list[tuple[dict, int]]:
+        recently_full = {"$gt": now - self.FULL_EVERY}
+        return [
+            ({"full_synced_at": {"$not": recently_full}}, self.FULL_PER_ROUND),
+            ({"full_synced_at": recently_full}, self.RECENT_PER_ROUND),
+        ]
+
     def fresh(self, now: datetime) -> dict:
         """Matches connections whose copy may still be used."""
         return {"last_synced_at": {"$gt": now - self.KEEP}}
@@ -105,19 +117,20 @@ class Fitness:
     ) -> dict:
         full_synced_at = connection["full_synced_at"]
         full = full_synced_at is None or now - full_synced_at >= self.FULL_EVERY
-        first_day = (now - (self.WINDOW if full else self.RECENT)).date().isoformat()
+        oldest, first_day = ((now - days).date().isoformat() for days in (self.WINDOW, self.RECENT))
         # Two days more than needed, because the dates are local ones and WHOOP compares times
         start = now - (self.WINDOW if full else self.RECENT) - timedelta(days=2)
         fetched = [
             self._stored(activity, connection)
             for activity in await provider.workouts(access_token, start, now)
-            if activity.date >= first_day
+            if activity.date >= oldest
         ]
         if full:
             return {"workouts": fetched, "full_synced_at": now}
+        # From first_day on, what was not fetched is gone. Before it, the fetch says nothing about the others.
         # Nobody else changes them meanwhile, because this sync has the lease.
         stored = await db.fitness_connections.find_one({"_id": connection["_id"]}, {"workouts": 1}) or {"workouts": []}
-        ids, oldest = {w["_id"] for w in fetched}, (now - self.WINDOW).date().isoformat()
+        ids = {w["_id"] for w in fetched}
         older = [w for w in stored["workouts"] if oldest <= w["date"] < first_day and w["_id"] not in ids]
         return {"workouts": fetched + older}
 
