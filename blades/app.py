@@ -2,12 +2,13 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pymongo import AsyncMongoClient
+from pymongo.errors import PyMongoError
 
 from . import calendars, club, events, users, workouts
 from .auth import guard
@@ -19,6 +20,8 @@ from .sync import Syncer
 from .tokens import TokenVerifier
 
 log = logging.getLogger(__name__)
+
+READY_TIMEOUT = 2  # seconds
 
 
 def create_app(settings: Settings, auto_sync: bool = False) -> FastAPI:
@@ -66,6 +69,18 @@ def create_app(settings: Settings, auto_sync: bool = False) -> FastAPI:
 
     @app.get("/health")
     async def health():
+        return {"status": "ok"}
+
+    @app.get("/ready")
+    async def ready(response: Response):
+        """Also checks the database. Kept apart from /health, so a database outage does not make Render restart us."""
+        try:
+            async with asyncio.timeout(READY_TIMEOUT):
+                await app.state.db.command("ping")
+        except (PyMongoError, TimeoutError) as error:
+            log.warning("Database not reachable: %s", type(error).__name__)
+            response.status_code = 503
+            return {"status": "unavailable"}
         return {"status": "ok"}
 
     return app

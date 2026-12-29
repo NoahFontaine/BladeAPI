@@ -1,8 +1,29 @@
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
+
+
+def check_origin(name: str, value: str) -> str:
+    """Return an address as browsers send it in the Origin header: scheme and host, without a final slash."""
+    if "*" in value:
+        raise RuntimeError(f"{name} must be an exact address, not a wildcard")
+    origin = value.lower().removesuffix("/")
+    try:
+        url = urlsplit(origin)
+        host_only = origin == f"{url.scheme}://{url.netloc}" and url.hostname and "@" not in url.netloc
+        local = url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1")
+        url.port  # noqa: B018 (raises ValueError if it is not a number)
+    except ValueError:
+        host_only = local = False
+    if not host_only or not (url.scheme == "https" or local):
+        raise RuntimeError(
+            f"{name} must look like https://your-app.onrender.com, without a path. "
+            "http:// is only allowed for localhost and 127.0.0.1"
+        )
+    return origin
 
 
 @dataclass(frozen=True)
@@ -47,9 +68,12 @@ class Settings:
         def items(value: str) -> list[str]:
             return [item.strip() for item in value.split(",") if item.strip()]
 
-        origins = tuple(o.rstrip("/") for o in items(required("ALLOWED_ORIGINS")))
-        if any("*" in origin for origin in origins):
-            raise RuntimeError("ALLOWED_ORIGINS must list exact origins, not a wildcard")
+        origins = tuple(check_origin("ALLOWED_ORIGINS", o) for o in items(required("ALLOWED_ORIGINS")))
+        frontend_url = env.get("FRONTEND_URL", "").strip()
+        if frontend_url:
+            frontend_url = check_origin("FRONTEND_URL", frontend_url)
+            if frontend_url not in origins:
+                raise RuntimeError("FRONTEND_URL must be one of the ALLOWED_ORIGINS")
 
         # The emulator's tokens are unsigned, so anyone could forge one in production.
         emulator = bool(env.get("FIREBASE_AUTH_EMULATOR_HOST"))
@@ -63,7 +87,7 @@ class Settings:
             allowed_origins=origins,
             coach_emails=frozenset(e.lower() for e in items(env.get("COACH_EMAILS", ""))),
             auth_emulator=emulator,
-            frontend_url=env.get("FRONTEND_URL", "").strip().rstrip("/"),
+            frontend_url=frontend_url,
             google_client_id=env.get("GOOGLE_CLIENT_ID", "").strip(),
             google_client_secret=env.get("GOOGLE_CLIENT_SECRET", "").strip(),
             microsoft_client_id=env.get("MICROSOFT_CLIENT_ID", "").strip(),

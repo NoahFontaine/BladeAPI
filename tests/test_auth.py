@@ -4,13 +4,15 @@ import jwt
 import pytest
 from conftest import KEY, OTHER_KEY, PROJECT, auth, make_token, routes, with_ids
 from fastapi.testclient import TestClient
+from pymongo import AsyncMongoClient
 
+import blades.app
 from blades.app import create_app
 from blades.config import Settings
 from blades.providers import configured_providers
 from blades.tokens import TokenVerifier
 
-PUBLIC = {("GET", "/"), ("GET", "/health")}
+PUBLIC = {("GET", "/"), ("GET", "/health"), ("GET", "/ready")}
 
 
 def bad_tokens():
@@ -73,8 +75,18 @@ def test_every_protected_route_rejects_bad_tokens(client, db, bad):
 
 def test_public_routes(client, google):
     assert client.get("/").status_code == 200
-    assert client.get("/health").json() == {"status": "ok"}
+    assert client.get("/health").json() == client.get("/ready").json() == {"status": "ok"}
     assert google.calls == 0
+
+
+def test_ready_reports_a_database_outage(client, monkeypatch):
+    unreachable = AsyncMongoClient("mongodb://127.0.0.1:1")
+    monkeypatch.setattr(client.app.state, "db", unreachable["x"])
+    monkeypatch.setattr(blades.app, "READY_TIMEOUT", 0.1)
+    response = client.get("/ready")
+    assert (response.status_code, response.json()) == (503, {"status": "unavailable"})
+    assert client.get("/health").status_code == 200
+    client.portal.call(unreachable.close)
 
 
 def test_public_keys_are_cached_and_made_up_key_ids_do_not_cause_fetches(client, google):
@@ -184,6 +196,40 @@ def test_incomplete_calendar_settings_refused(name, value):
 def test_wildcard_origin_refused():
     with pytest.raises(RuntimeError, match="wildcard"):
         Settings.from_env(ENV | {"ALLOWED_ORIGINS": "*"})
+
+
+@pytest.mark.parametrize("name", ["ALLOWED_ORIGINS", "FRONTEND_URL"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "http://a.example",
+        "a.example",
+        "https://",
+        "https://a.example/app",
+        "https://a.example//",
+        "https://a.example?x=1",
+        "https://a.example#x",
+        "https://me@a.example",
+        "https://a.example:port",
+        "http://localhost.evil.example",
+        "ftp://localhost",
+    ],
+)
+def test_bad_addresses_refused(name, bad):
+    with pytest.raises(RuntimeError, match=f"^{name} must look like"):
+        Settings.from_env(ENV | {name: bad})
+
+
+def test_good_addresses():
+    origins = "https://A.example/,http://localhost:5173,http://127.0.0.1:80,https://b.example:8443"
+    settings = Settings.from_env(ENV | {"ALLOWED_ORIGINS": origins, "FRONTEND_URL": "https://a.example"})
+    assert settings.allowed_origins[0] == settings.frontend_url == "https://a.example"
+    assert len(settings.allowed_origins) == 4
+
+
+def test_frontend_url_must_be_an_allowed_origin():
+    with pytest.raises(RuntimeError, match="FRONTEND_URL must be one of the ALLOWED_ORIGINS"):
+        Settings.from_env(ENV | {"FRONTEND_URL": "https://other.example"})
 
 
 def test_cors(client):

@@ -13,7 +13,7 @@ RANGE = "from=2026-01-01T00:00:00Z&to=2026-02-01T00:00:00Z"
 EVENT = {"start": "2026-01-10T09:00:00Z", "end": "2026-01-10T10:00:00Z", "all_day": False}
 WRONG = "AAAAA-AAAAA"
 
-PUBLIC = {("GET", "/"), ("GET", "/health")}
+PUBLIC = {("GET", "/"), ("GET", "/health"), ("GET", "/ready")}
 BEFORE_JOINING = {("GET", "/me"), ("PUT", "/me"), ("PATCH", "/me"), ("POST", "/join")}
 
 

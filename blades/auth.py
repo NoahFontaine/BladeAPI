@@ -39,7 +39,7 @@ async def verify_token(request: Request, credentials: HTTPAuthorizationCredentia
 
 
 # Everything not named here is for club members only, including routes added later.
-PUBLIC = {("GET", "/"), ("GET", "/health")}
+PUBLIC = {("GET", "/"), ("GET", "/health"), ("GET", "/ready")}
 BEFORE_PROFILE = {("PUT", "/me")}
 BEFORE_JOINING = {("GET", "/me"), ("PATCH", "/me"), ("POST", "/join")}
 
