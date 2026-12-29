@@ -55,6 +55,11 @@ def test_expected_routes_exist(client):
         ("POST", "/events/import"),
         ("PATCH", "/events/{event_id}"),
         ("DELETE", "/events/{event_id}"),
+        ("GET", "/calendar/connections"),
+        ("POST", "/calendar/{provider}/connect"),
+        ("POST", "/calendar/{provider}/complete"),
+        ("POST", "/calendar/{provider}/sync"),
+        ("DELETE", "/calendar/{provider}"),
     }
 
 
@@ -140,6 +145,32 @@ def test_refuses_to_start_with_emulator_on_render():
 def test_required_settings(name):
     with pytest.raises(RuntimeError, match=name):
         Settings.from_env(ENV | {name: " "})
+
+
+CALENDAR = {
+    "FRONTEND_URL": "https://a.example/",
+    "GOOGLE_CLIENT_ID": "id",
+    "GOOGLE_CLIENT_SECRET": "sssh",
+    "TOKEN_ENCRYPTION_KEY": "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+}
+
+
+def test_calendar_settings():
+    settings = Settings.from_env(ENV | CALENDAR)
+    assert settings.frontend_url == "https://a.example"
+    assert not any(secret in repr(settings) for secret in ("sssh", CALENDAR["TOKEN_ENCRYPTION_KEY"]))
+    # A bad key does not matter while no provider is configured
+    Settings.from_env(ENV | {"TOKEN_ENCRYPTION_KEY": "bad"})
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [*((name, "") for name in CALENDAR), ("TOKEN_ENCRYPTION_KEY", "too-short"), ("TOKEN_ENCRYPTION_KEY", "schlüssel")],
+)
+def test_incomplete_calendar_settings_refused(name, value):
+    with pytest.raises(RuntimeError, match=name) as error:
+        Settings.from_env(ENV | CALENDAR | {name: value})
+    assert not value or value not in str(error.value)
 
 
 def test_wildcard_origin_refused():

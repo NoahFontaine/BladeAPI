@@ -23,6 +23,8 @@ async def prepare_indexes(db: AsyncDatabase) -> None:
     await db.events.create_index([("user_id", 1), ("start", 1)])
     await unique_per_user(db.events, "client_id")
     await unique_per_user(db.events, "uid")
+    await db.calendar_connections.create_index([("user_id", 1), ("provider", 1)], unique=True)
+    await db.calendar_states.create_index("expires_at", expireAfterSeconds=0)
 
 
 async def unique_per_user(collection: AsyncCollection, field: str) -> None:

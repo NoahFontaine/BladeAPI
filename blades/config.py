@@ -1,16 +1,37 @@
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from cryptography.fernet import Fernet
 
 
 @dataclass(frozen=True)
 class Settings:
-    mongo_uri: str
+    mongo_uri: str = field(repr=False)
     db_name: str
     firebase_project_id: str
     allowed_origins: tuple[str, ...]
     coach_emails: frozenset[str] = frozenset()
     auth_emulator: bool = False
+    # Only needed for calendar sync
+    frontend_url: str = ""
+    google_client_id: str = ""
+    google_client_secret: str = field(default="", repr=False)
+    token_encryption_key: str = field(default="", repr=False)
+
+    def __post_init__(self):
+        if bool(self.google_client_id) != bool(self.google_client_secret):
+            raise RuntimeError("Set both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or neither")
+        if self.google_client_id:
+            if not self.frontend_url:
+                raise RuntimeError("Set FRONTEND_URL in the environment, calendar sync needs it")
+            try:
+                Fernet(self.token_encryption_key)
+            except ValueError:
+                raise RuntimeError(
+                    "Calendar sync needs a valid TOKEN_ENCRYPTION_KEY. Make one with: python -c "
+                    '"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"'
+                ) from None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "Settings":
@@ -39,4 +60,8 @@ class Settings:
             allowed_origins=origins,
             coach_emails=frozenset(e.lower() for e in items(env.get("COACH_EMAILS", ""))),
             auth_emulator=emulator,
+            frontend_url=env.get("FRONTEND_URL", "").strip().rstrip("/"),
+            google_client_id=env.get("GOOGLE_CLIENT_ID", "").strip(),
+            google_client_secret=env.get("GOOGLE_CLIENT_SECRET", "").strip(),
+            token_encryption_key=env.get("TOKEN_ENCRYPTION_KEY", "").strip(),
         )

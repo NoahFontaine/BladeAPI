@@ -8,9 +8,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pymongo import AsyncMongoClient
 
-from . import events, users, workouts
+from . import calendars, events, users, workouts
 from .config import Settings
 from .db import prepare_indexes
+from .providers import configured_providers
 from .tokens import TokenVerifier
 
 log = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="BladeAPI", lifespan=lifespan, **docs)
     app.state.settings = settings
     app.state.verifier = TokenVerifier(settings.firebase_project_id, settings.auth_emulator)
+    app.state.providers = configured_providers(settings)
 
     app.add_middleware(JsonErrors)
     app.add_middleware(  # added last, so it is outermost and covers errors too
@@ -41,6 +43,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(users.router)
     app.include_router(workouts.router)
     app.include_router(events.router)
+    app.include_router(calendars.router)
 
     @app.get("/")
     async def root():
