@@ -46,7 +46,8 @@ User: `{id, name, email, email_verified, squad, role, member, photo_url}`
 - `POST /join` `{code}` -> User. Wrong code: 403 `That invite code isn't right`. After 10 wrong tries in an hour by one user: 429.
   Already a member: returns the User unchanged.
 - `GET /invite` -> `{code}`, coaches only. `POST /invite/rotate` -> `{code}`, coaches only.
-- `DELETE /users/{id}/membership` -> 204, coaches only. Removes membership, squad and any promotion; keeps the person's own data.
+- `DELETE /users/{id}/membership` -> 204, coaches only. Removes membership, squad and any promotion; deletes calendar connections
+  with their tokens and synced events; keeps the person's workouts and own events.
   409 for yourself or a `COACH_EMAILS` coach. The app suggests replacing the code afterwards.
 
 ## Workouts
@@ -89,6 +90,11 @@ attach their calendar to another person's account.
 
 Results: `sync` returns 502 if the provider fails, but 200 with `needs_reconnect: true` when access was revoked. `complete` returns 200 with
 `last_error` set if only the first sync failed. `connected` stays true while `needs_reconnect` is true.
+
+Automatic sync: the API syncs every connected member about every 15 minutes while it is running, skipping connections that need reconnecting
+and backing off after repeated failures. The app also calls `sync` for each healthy connection when the calendar opens and when the
+tab becomes visible again after 15 minutes, because a sleeping Render service runs no background work.
+Outlook: events shown as free or working elsewhere are not busy, cancelled events are skipped, and only times are stored, never subjects.
 
 Sync window: 7 days back to 60 days ahead. A failed fetch must never delete existing events. Access tokens and refresh tokens are encrypted
 at rest and never logged or returned.
