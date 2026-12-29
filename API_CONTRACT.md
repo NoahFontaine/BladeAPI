@@ -22,7 +22,7 @@ All JSON fields are `snake_case`. Ids are strings in `id` (never `_id`).
 - Only the owner may create, edit or delete their workouts and events, coaches included.
 
 ## Users
-User: `{id, name, email, email_verified, squad, role, member, photo_url}`
+User: `{id, name, email, email_verified, squad, squad_chosen, role, member, photo_url}`
 - `email` and `email_verified` are null unless the caller is that user or a coach. The app warns a coach before promoting someone
   whose email is not verified (not refused, because Firebase often leaves Microsoft emails unverified).
 - `name` is 1 to 100 characters after trimming. A longer name from a token is cut to 100; a longer one in a body is a 422.
@@ -32,6 +32,9 @@ User: `{id, name, email, email_verified, squad, role, member, photo_url}`
   `email` may be null if the provider gives none; the last name fallback is `Rower`.
 - `GET /me` -> User (404 before the first `PUT /me`)
 - `PATCH /me` `{name?, squad?}` -> User. `squad: null` clears it.
+- `squad_chosen` is whether a member has answered the squad question, also with `squad: null`. The app shows its welcome screen while it is
+  false. Members from before this field count as having answered if they have a squad. Being removed from the club resets it.
+  Null for anyone but the caller.
 - `GET /users` -> [User] visible to the caller
 - `PATCH /users/{id}/role` `{role}` -> User. Coaches only; a coach cannot demote themselves,
   and a `COACH_EMAILS` coach cannot be demoted (409).

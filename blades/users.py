@@ -20,6 +20,8 @@ def user_out(user: dict, viewer: dict, settings: Settings) -> UserOut:
         email=user["email"] if private else None,
         email_verified=user["email_verified"] if private else None,
         squad=user["squad"],
+        # Missing for people from before this field, and for new ones
+        squad_chosen=user.get("squad_chosen", user["squad"] is not None) if user["_id"] == viewer["_id"] else None,
         role="coach" if is_coach(user, settings) else "athlete",
         member=user.get("member", False),
         photo_url=user["photo_url"],
@@ -68,6 +70,8 @@ async def get_me(user: CurrentUser, settings: Config) -> UserOut:
 @router.patch("/me")
 async def patch_me(body: MePatch, user: CurrentUser, db: DB, settings: Config) -> UserOut:
     changes = body.model_dump(exclude_unset=True)
+    if "squad" in changes and user.get("member"):
+        changes["squad_chosen"] = True  # None is an answer too
     if changes:
         me = {"_id": user["_id"]}
         if changes.get("squad") is not None:
@@ -110,7 +114,7 @@ async def remove_member(user_id: str, coach: Coach, request: Request, db: DB, se
         raise HTTPException(409, "This coach is set in COACH_EMAILS and has to be removed there")
     # In this order: connecting an account checks membership after it saves (see connections.py),
     # so either it notices the removal or its connection is deleted here.
-    await update_member(target_id, {"member": False, "promoted": False, "squad": None}, db)
+    await update_member(target_id, {"member": False, "promoted": False, "squad": None, "squad_chosen": False}, db)
     await delete_everything(request, db, target_id)
 
 

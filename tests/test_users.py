@@ -22,6 +22,7 @@ def test_profile_lifecycle(client, person):
         "email": "alice@example.com",
         "email_verified": True,
         "squad": None,
+        "squad_chosen": False,
         "role": "athlete",
         "member": True,
         "photo_url": "https://img.example/a.png",
@@ -35,6 +36,32 @@ def test_profile_lifecycle(client, person):
     assert alice("PATCH", "/me", json={"squad": None}).json()["squad"] is None
     given = {"name": "Alice B", "photo_url": "https://img.example/b.png"}
     assert alice("PUT", "/me", json=given).json().items() >= given.items()
+
+
+def test_squad_chosen(person, db):
+    alice, coach = person("alice"), person("coach")
+    chosen = lambda: alice("GET", "/me").json()["squad_chosen"]  # noqa: E731
+    alice("PATCH", "/me", json={"name": "Al"})
+    assert chosen() is False
+    # Having no squad is an answer too, and a later login keeps it
+    assert alice("PATCH", "/me", json={"squad": None}).json()["squad_chosen"] is True
+    assert alice("PUT", "/me", json={}).json()["squad_chosen"] is True
+
+    # People from before this field have answered if they have a squad
+    for squad, answered in [("M1", True), (None, False)]:
+        db.users.update_one({"firebase_uid": "alice"}, {"$set": {"squad": squad}, "$unset": {"squad_chosen": ""}})
+        assert chosen() is answered
+    # and still have after clearing it
+    assert alice("PATCH", "/me", json={"squad": "M1"}).json()["squad_chosen"] is True
+    assert alice("PATCH", "/me", json={"squad": None}).json()["squad_chosen"] is True
+
+    assert next(u for u in coach("GET", "/users").json() if u["id"] == alice.id)["squad_chosen"] is None
+
+    # Someone who was removed and comes back is asked again, whatever they sent in between
+    coach("DELETE", f"/users/{alice.id}/membership")
+    assert alice("PATCH", "/me", json={"squad": None}).json()["squad_chosen"] is False
+    alice("POST", "/join", json={"code": coach("GET", "/invite").json()["code"]})
+    assert chosen() is False
 
 
 def test_name_fallbacks(client):
