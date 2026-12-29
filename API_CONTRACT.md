@@ -39,7 +39,7 @@ User: `{id, name, email, email_verified, squad, role, member, photo_url}`
 ## Club membership (invite code)
 - New users have `member: false`. Until they join, every protected endpoint except `GET/PUT/PATCH /me` and `POST /join` returns 403
   with detail `Enter your club's invite code first`. `PATCH /me` with a `squad` is also a 403 until then.
-- Coaches (listed or promoted) are always members. Only members can be promoted.
+- Coaches (listed or promoted) are always members. Only members can be promoted (404 otherwise).
 - Non-members and their data never appear in anyone else's lists, and their calendars are not synced.
 - There is one club code: 10 random characters without look-alikes, shown as `XXXXX-XXXXX`. Matching ignores case, spaces and dashes.
   It is created on first use, and replacing it stops the old one at once without affecting existing members.
@@ -65,10 +65,14 @@ Event: `{id, user: {id, name}, title, notes, start, end, all_day, source, editab
 - All-day: `start`/`end` are `YYYY-MM-DD`, and `end` is exclusive. `end` must be after `start`.
 - Other people's events (coaches included) always have title `Busy` and notes `null`.
 - `GET /events?from=<iso>&to=<iso>&scope=me|squad|all&squad=` -> [Event] overlapping the range. Same scope rules as workouts. Max range 100 days.
+  Send `from`/`to` with the viewer's local offset, URL-encoded: all-day events are matched on the dates in that offset.
 - `POST /events` `{title?, notes?, start, end, all_day, client_id?}` -> 201 Event (`client_id` works as for workouts)
 - `POST /events/import` `{events: [{uid, title?, notes?, start, end, all_day}]}` (max 1000) -> `{imported, updated}`. Upserts on user + `uid`.
+  `uid`s must be unique within a request (the last one wins), and one invalid event rejects the whole request. Titles are cut to 200 characters, notes to 5000.
 - `PATCH /events/{id}` any of the create fields -> Event. Manual and import only.
 - `DELETE /events/{id}` -> 204. Manual and import only.
+
+- Blank titles become `Busy`. Editing or deleting a synced event is a 403; simultaneous edits can give a 409.
 
 ## Calendar connections
 `provider` is `google` or `outlook`. One-way: busy times come into Blades and nothing is written to the provider.
@@ -82,6 +86,9 @@ Connection: `{provider, configured, connected, needs_reconnect, last_synced_at, 
 Flow: the provider redirects to the **app** at `{FRONTEND_URL}/calendar/callback/{provider}?code&state`. That page calls `complete`
 with the user's own token. `state` is random, single-use, expires in 10 minutes and is bound to the user and provider, so nobody can
 attach their calendar to another person's account.
+
+Results: `sync` returns 502 if the provider fails, but 200 with `needs_reconnect: true` when access was revoked. `complete` returns 200 with
+`last_error` set if only the first sync failed. `connected` stays true while `needs_reconnect` is true.
 
 Sync window: 7 days back to 60 days ahead. A failed fetch must never delete existing events. Access tokens and refresh tokens are encrypted
 at rest and never logged or returned.
