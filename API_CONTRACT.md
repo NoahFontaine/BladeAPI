@@ -80,7 +80,8 @@ HiddenTime: `{id, provider, start, end, all_day}`, with times as for events
 - The owner can hide a time that was synced from a calendar. Nothing changes in Google or Outlook. The hidden part is left out of `GET /events`
   for everyone, the owner included, and stays left out after every later sync.
 - Hiding works on times, because Google gives busy times and not separate events. If a longer block overlaps a hidden time, only the hidden part
-  is left out, so one block can become two. Extra pieces have their own `id`. Ids of synced events are random and change at every sync, so never keep them. Timed hides affect timed blocks and all-day hides all-day blocks,
+  is left out, so one block can become two. Extra pieces have their own `id`. Ids of synced events are random and change at every sync, so never keep them.
+  Other people's synced events get throwaway ids, new in every response and useless in any request (404), so that ids reveal nothing. Timed hides affect timed blocks and all-day hides all-day blocks,
   of the same provider only. Manual and imported events are never affected.
 - `GET /hidden-times` -> [HiddenTime], the caller's own only, by start
 - `POST /hidden-times` `{provider, start, end, all_day}` -> 201 HiddenTime, or 200 with the existing one if repeated. 404 if the caller has no synced
