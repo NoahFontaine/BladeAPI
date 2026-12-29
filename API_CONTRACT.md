@@ -7,9 +7,10 @@ All JSON fields are `snake_case`. Ids are strings in `id` (never `_id`).
 - Every endpoint except `GET /` and `GET /health` needs `Authorization: Bearer <Firebase ID token>`.
 - The user is always the token's `uid`. The API never trusts an identity, email or role sent in a body or query.
 - Users are matched by `firebase_uid` only, never by name or email. Names may repeat.
+- Before the first `PUT /me`, every other protected endpoint returns 404.
 - Errors: `{"detail": "<human readable>"}` with 400 (bad id/value), 401 (missing/invalid token), 403 (not allowed),
   404 (missing, or not visible to the caller), 409, 422 (validation; FastAPI's standard list in `detail`), 502 (calendar provider failed),
-  503 (provider not configured).
+  503 (provider not configured, or sign-in keys temporarily unavailable).
 
 ## Roles and visibility
 - `squad`: one of `M1 M2 M3 M4 W1 W2 W3 W4`, or `null`. `role`: `athlete` or `coach`.
@@ -23,10 +24,13 @@ All JSON fields are `snake_case`. Ids are strings in `id` (never `_id`).
 User: `{id, name, email, squad, role, photo_url}`
 - `PUT /me` `{name?, photo_url?}` -> User. Creates the record on first login, otherwise refreshes it. Idempotent and safe to call twice at once.
   Email comes from the token. Name falls back to the token's name, then the part of the email before `@`.
+  Send `name` only when the user has just typed one (email sign-up): it overwrites the stored name.
+  `email` may be null if the provider gives none; the last name fallback is `Rower`.
 - `GET /me` -> User (404 before the first `PUT /me`)
 - `PATCH /me` `{name?, squad?}` -> User. `squad: null` clears it.
 - `GET /users` -> [User] visible to the caller
-- `PATCH /users/{id}/role` `{role}` -> User. Coaches only; a coach cannot demote themselves.
+- `PATCH /users/{id}/role` `{role}` -> User. Coaches only; a coach cannot demote themselves,
+  and a `COACH_EMAILS` coach cannot be demoted (409).
 
 ## Workouts
 Workout: `{id, user: {id, name}, squad, date, sport, type, duration, intensity, distance, notes}`
