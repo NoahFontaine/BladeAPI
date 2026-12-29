@@ -8,6 +8,7 @@ All JSON fields are `snake_case`. Ids are strings in `id` (never `_id`).
 - The user is always the token's `uid`. The API never trusts an identity, email or role sent in a body or query.
 - Users are matched by `firebase_uid` only, never by name or email. Names may repeat.
 - Before the first `PUT /me`, every other protected endpoint returns 404.
+- Every response, including an unexpected 500, carries CORS headers so the app can read it.
 - Errors: `{"detail": "<human readable>"}` with 400 (bad id/value), 401 (missing/invalid token), 403 (not allowed),
   404 (missing, or not visible to the caller), 409, 422 (validation; FastAPI's standard list in `detail`), 502 (calendar provider failed),
   503 (provider not configured, or sign-in keys temporarily unavailable).
@@ -21,7 +22,10 @@ All JSON fields are `snake_case`. Ids are strings in `id` (never `_id`).
 - Only the owner may create, edit or delete their workouts and events, coaches included.
 
 ## Users
-User: `{id, name, email, squad, role, photo_url}`
+User: `{id, name, email, email_verified, squad, role, photo_url}`
+- `email` and `email_verified` are null unless the caller is that user or a coach. The app warns a coach before promoting someone
+  whose email is not verified (not refused, because Firebase often leaves Microsoft emails unverified).
+- `name` is 1 to 100 characters after trimming. A longer name from a token is cut to 100; a longer one in a body is a 422.
 - `PUT /me` `{name?, photo_url?}` -> User. Creates the record on first login, otherwise refreshes it. Idempotent and safe to call twice at once.
   Email comes from the token. Name falls back to the token's name, then the part of the email before `@`.
   Send `name` only when the user has just typed one (email sign-up): it overwrites the stored name.
@@ -37,7 +41,8 @@ Workout: `{id, user: {id, name}, squad, date, sport, type, duration, intensity, 
 - `date` is `YYYY-MM-DD`, `duration` whole minutes > 0, `distance` metres >= 0 or null. `squad` is copied from the user when created.
 - `GET /workouts?scope=me|squad|all&squad=M1&limit=500` -> [Workout], newest first. `scope` defaults to `me`; `limit` max 1000.
   `all` is coach only (403 otherwise). A coach may use `scope=squad&squad=X`; an athlete's `squad` parameter is ignored.
-- `POST /workouts` `{date, sport, type, duration, intensity?, distance?, notes?}` -> 201 Workout
+- `POST /workouts` `{date, sport, type, duration, intensity?, distance?, notes?, client_id?}` -> 201 Workout
+  `client_id` is a UUID the app makes per form. Repeating it returns the caller's existing workout with 200 instead of adding another.
 - `DELETE /workouts/{id}` -> 204
 
 ## Events
@@ -47,7 +52,7 @@ Event: `{id, user: {id, name}, title, notes, start, end, all_day, source, editab
 - All-day: `start`/`end` are `YYYY-MM-DD`, and `end` is exclusive. `end` must be after `start`.
 - Other people's events (coaches included) always have title `Busy` and notes `null`.
 - `GET /events?from=<iso>&to=<iso>&scope=me|squad|all&squad=` -> [Event] overlapping the range. Same scope rules as workouts. Max range 100 days.
-- `POST /events` `{title?, notes?, start, end, all_day}` -> 201 Event
+- `POST /events` `{title?, notes?, start, end, all_day, client_id?}` -> 201 Event (`client_id` works as for workouts)
 - `POST /events/import` `{events: [{uid, title?, notes?, start, end, all_day}]}` (max 1000) -> `{imported, updated}`. Upserts on user + `uid`.
 - `PATCH /events/{id}` any of the create fields -> Event. Manual and import only.
 - `DELETE /events/{id}` -> 204. Manual and import only.
