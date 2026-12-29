@@ -181,6 +181,8 @@ def test_starts_on_the_old_database(settings, db, google):
     old = [{"name": n, "email": f"{n}@example.com", "password": "secret", "squad": "M1"} for n in ("Alice", "Bob")]
     db.users.insert_many(old)
     db.workouts.insert_one({"user": old[0], "squad": "M1", "date": "2025-01-01", "sport": "Row", "duration": 5})
+    old_event = {"name": "Alice", "squad": "M1", "date": "2026-01-10", "start_time": "09:00", "end_time": "10:00"}
+    db.busy_events.insert_many([old_event, {"title": "secret", "start_time": None}])
 
     for _ in range(2):  # a second start must work too
         app = create_app(settings)
@@ -197,6 +199,8 @@ def test_starts_on_the_old_database(settings, db, google):
                 assert "secret" not in client.get("/users", headers=viewer).text
                 assert client.get("/workouts?scope=squad&squad=M1", headers=viewer).json() == []
             assert client.get("/workouts?scope=all", headers=coach).json() == []
+            events = "/events?from=2026-01-01T00:00:00Z&to=2026-02-01T00:00:00Z&scope=all"
+            assert client.get(events, headers=coach).json() == []
             assert len(client.get("/users", headers=coach).json()) == 3
             old_url = f"/users/{old[0]['_id']}/role"
             assert client.patch(old_url, headers=coach, json={"role": "coach"}).status_code == 404

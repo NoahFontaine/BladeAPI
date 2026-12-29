@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Response
 
-from .auth import DB, Config, CurrentUser, can_see_squad, scope_filter
+from .auth import DB, Config, CurrentUser, can_see_squad, resolve_scope
 from .db import insert_once, object_id
 from .models import Owner, Scope, WorkoutIn, WorkoutOut
 
@@ -22,7 +22,13 @@ async def list_workouts(
     squad: str | None = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 500,
 ) -> list[WorkoutOut]:
-    query = scope_filter(user, scope, squad, settings)
+    match resolve_scope(user, scope, squad, settings):
+        case "all", _:
+            query = {"user_id": {"$exists": True}}
+        case "squad", squad:
+            query = {"user_id": {"$exists": True}, "squad": squad}
+        case _:
+            query = {"user_id": user["_id"]}
     workouts = await db.workouts.find(query).sort([("date", -1), ("_id", -1)]).limit(limit).to_list()
     owners = db.users.find({"_id": {"$in": list({w["user_id"] for w in workouts})}}, {"name": 1})
     names = {owner["_id"]: owner["name"] async for owner in owners}

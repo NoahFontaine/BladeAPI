@@ -50,6 +50,11 @@ def test_expected_routes_exist(client):
         ("GET", "/workouts"),
         ("POST", "/workouts"),
         ("DELETE", "/workouts/{workout_id}"),
+        ("GET", "/events"),
+        ("POST", "/events"),
+        ("POST", "/events/import"),
+        ("PATCH", "/events/{event_id}"),
+        ("DELETE", "/events/{event_id}"),
     }
 
 
@@ -57,7 +62,7 @@ def test_expected_routes_exist(client):
 def test_every_protected_route_rejects_bad_tokens(client, db, bad):
     headers = {} if bad is None else auth(bad_tokens()[bad])
     for method, path in set(routes(client.app)) - PUBLIC:
-        path = path.format(user_id=SOME_ID, workout_id=SOME_ID)
+        path = path.format(user_id=SOME_ID, workout_id=SOME_ID, event_id=SOME_ID, provider="google")
         response = client.request(method, path, headers=headers, json={} if method != "GET" else None)
         assert response.status_code == 401, (method, path)
         assert isinstance(response.json()["detail"], str)

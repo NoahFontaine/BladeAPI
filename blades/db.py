@@ -19,6 +19,10 @@ async def prepare_indexes(db: AsyncDatabase) -> None:
     await db.workouts.create_index([("user_id", 1), ("date", -1)])
     await db.workouts.create_index([("squad", 1), ("date", -1)])
     await unique_per_user(db.workouts, "client_id")
+    # The first version used `busy_events`, which is left alone.
+    await db.events.create_index([("user_id", 1), ("start", 1)])
+    await unique_per_user(db.events, "client_id")
+    await unique_per_user(db.events, "uid")
 
 
 async def unique_per_user(collection: AsyncCollection, field: str) -> None:

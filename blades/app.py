@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pymongo import AsyncMongoClient
 
-from . import users, workouts
+from . import events, users, workouts
 from .config import Settings
 from .db import prepare_indexes
 from .tokens import TokenVerifier
@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 def create_app(settings: Settings) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        async with AsyncMongoClient(settings.mongo_uri) as client:
+        async with AsyncMongoClient(settings.mongo_uri, tz_aware=True) as client:
             app.state.db = client[settings.db_name]
             await prepare_indexes(app.state.db)
             yield
@@ -40,6 +40,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.add_exception_handler(RequestValidationError, validation_error)
     app.include_router(users.router)
     app.include_router(workouts.router)
+    app.include_router(events.router)
 
     @app.get("/")
     async def root():

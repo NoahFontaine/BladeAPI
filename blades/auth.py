@@ -8,7 +8,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pymongo.asynchronous.database import AsyncDatabase
 
 from .config import Settings
-from .models import SQUADS
+from .models import SQUADS, Scope
 from .tokens import KeysUnavailable
 
 bearer = HTTPBearer(auto_error=False)
@@ -70,22 +70,18 @@ def can_see_squad(user: dict, squad: str | None, settings: Settings) -> bool:
     return is_coach(user, settings) or (squad is not None and squad == user["squad"])
 
 
-def scope_filter(user: dict, scope: str, squad: str | None, settings: Settings) -> dict:
-    """MongoDB filter for the documents a list request may return.
-
-    Works on any collection whose documents have `user_id` and `squad`.
-    """
+def resolve_scope(user: dict, scope: Scope, squad: str | None, settings: Settings) -> tuple[Scope, str | None]:
+    """What a list request may actually return: ("all", None), ("squad", <squad>) or ("me", None)."""
     coach = is_coach(user, settings)
     if scope == "all":
         if not coach:
             raise HTTPException(403, "Only coaches can see everyone")
-        return {"user_id": {"$exists": True}}
+        return "all", None
     if scope == "squad":
         if coach and squad is not None:
             if squad not in SQUADS:
                 raise HTTPException(400, "Unknown squad")
-        else:
-            squad = user["squad"]
-        if squad is not None:
-            return {"user_id": {"$exists": True}, "squad": squad}
-    return {"user_id": user["_id"]}
+            return "squad", squad
+        if user["squad"] is not None:
+            return "squad", user["squad"]
+    return "me", None
