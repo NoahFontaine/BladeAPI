@@ -36,7 +36,7 @@ class ProviderError(Exception):
 class AccessRevoked(ProviderError):
     """The code or refresh token no longer works. Only connecting again helps."""
 
-    def __init__(self, message: str = "Access to this calendar has ended. Connect it again"):
+    def __init__(self, message: str = ""):  # without one, the kind of connection has its own (see kinds.py)
         super().__init__(message)
 
 
@@ -55,6 +55,7 @@ Busy = list[tuple[datetime, datetime, bool]]  # start and end in UTC, all day. A
 
 
 class Provider(Protocol):
+    STATE_BYTES: int  # random bytes in the OAuth state
     transport: httpx.AsyncBaseTransport | None  # tests set a fake one
 
     def connect_url(self, state: str) -> str: ...
@@ -128,6 +129,7 @@ class Google:
     FREEBUSY_URL = "https://www.googleapis.com/calendar/v3/freeBusy"
     SCOPE = "https://www.googleapis.com/auth/calendar.freebusy"
     NAME = "Google Calendar"
+    STATE_BYTES = 32
 
     def __init__(self, settings: Settings):
         self.transport = None
@@ -189,6 +191,7 @@ class Outlook:
     # The least that calendarView accepts, for every account type. offline_access gives a refresh token.
     SCOPE = f"offline_access https://{GRAPH_HOST}/Calendars.ReadBasic"
     NAME = "Outlook"
+    STATE_BYTES = 32
     PAGE_SIZE, MAX_PAGES = 250, 40
     NOT_BUSY = {"free", "workingElsewhere"}
 

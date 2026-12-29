@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from blades import sync
 from blades.app import create_app
-from blades.calendars import MAX_WAIT
+from blades.connections import MAX_WAIT
 from blades.providers import Google, parse_retry_after
 from blades.sync import Syncer
 

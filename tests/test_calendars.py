@@ -13,7 +13,7 @@ from cryptography.fernet import Fernet
 from fakes import calendar_app
 from fastapi.testclient import TestClient
 
-from blades import calendars
+from blades import connections
 from blades.providers import Google
 
 NOW = datetime.now(UTC).replace(microsecond=0)
@@ -379,7 +379,7 @@ def test_simultaneous_failing_syncs_call_the_provider_once(alice, calendar, db):
 
 
 def test_slow_code_exchange(alice, calendar, monkeypatch):
-    monkeypatch.setattr(calendars, "EXCHANGE_TIMEOUT", 0.05)
+    monkeypatch.setattr(connections, "EXCHANGE_TIMEOUT", 0.05)
     calendar.during_exchange = lambda: time.sleep(0.2)
     response = complete(alice, start(alice))
     assert (response.status_code, "too long" in response.json()["detail"]) == (502, True)
