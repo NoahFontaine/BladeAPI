@@ -51,7 +51,9 @@ User: `{id, name, email, email_verified, squad, role, member, photo_url}`
   409 for yourself or a `COACH_EMAILS` coach. The app suggests replacing the code afterwards.
 
 ## Workouts
-Workout: `{id, user: {id, name}, squad, date, sport, type, duration, intensity, distance, notes}`
+Workout: `{id, user: {id, name}, squad, date, sport, type, duration, intensity, distance, notes, source, activity_name}`
+- `source`: `manual | whoop`. For a WHOOP workout `type`, `intensity` and `notes` are null, `activity_name` is WHOOP's own name for it (null for manual
+  ones), and `DELETE /workouts/{id}` is a 403 for the owner: it is removed by hiding, see Fitness connections.
 - `date` is `YYYY-MM-DD`, `duration` whole minutes > 0, `distance` metres >= 0 or null. `squad` is copied from the user when created.
 - `GET /workouts?scope=me|squad|all&squad=M1&limit=500` -> [Workout], newest first. `scope` defaults to `me`; `limit` max 1000.
   `all` is coach only (403 otherwise). A coach may use `scope=squad&squad=X`; an athlete's `squad` parameter is ignored.
@@ -119,7 +121,27 @@ Outlook: events shown as free or working elsewhere are not busy, cancelled event
 Sync window: 7 days back to 60 days ahead. A failed fetch must never delete existing events. Access tokens and refresh tokens are encrypted
 at rest and never logged or returned.
 
+## Fitness connections (WHOOP)
+One-way: workouts come into Blades and nothing is written to WHOOP. Built so that another provider can be added later.
+FitnessConnection: `{provider, configured, connected, needs_reconnect, last_synced_at, last_error, shared}`, `provider` is `whoop`
+- `GET /fitness/connections` -> [FitnessConnection]
+- `POST /fitness/{provider}/connect` -> `{connect_url}`; `POST /fitness/{provider}/complete` `{code, state}`; `POST /fitness/{provider}/sync`;
+  `DELETE /fitness/{provider}` -> 204. These behave like the calendar ones, including errors, waiting, state rules and automatic sync.
+  The provider redirects to `{FRONTEND_URL}/fitness/callback/{provider}`. WHOOP wants a `state` of exactly 8 characters.
+- `PATCH /fitness/{provider}` `{shared}` -> FitnessConnection. **`shared` is false until the user turns it on.** WHOOP's terms require explicit opt-in.
+  While false, the workouts appear only in the owner's `scope=me`, and nobody else can learn that they or the connection exist. Reconnecting keeps
+  the choice; disconnecting forgets it. Turning it off takes effect at once.
+- Stored per workout: WHOOP's id, date, sport, activity name, duration and distance. Never heart rate, strain, energy or any other health data.
+- `date` is the start in the workout's own `timezone_offset`. `duration` is whole minutes, at least 1. `distance` is metres or null.
+  `sport` is one of the app's (`Rowing Cycling Weights Running Walking OTHER`).
+- WHOOP's terms forbid permanent copies. So a sync replaces the copy of the last 90 days, a workout deleted in WHOOP disappears at the next sync,
+  and the copy is deleted when 7 days pass without a successful sync (the connection stays, and the next sync brings it back).
+  Disconnecting, or removal from the club, deletes everything and also revokes access at WHOOP as far as possible.
+- `GET /fitness/hidden-workouts` -> [`{id, provider, date, sport, activity_name, duration}`], the caller's own hidden ones that are still synced
+- `PUT /fitness/hidden-workouts/{workout_id}` -> 204 hides one of the caller's own synced workouts from everyone, the owner included, also after
+  later syncs. `DELETE /fitness/hidden-workouts/{workout_id}` -> 204 restores it. Workout ids stay the same across syncs and reveal nothing about WHOOP's id.
+
 ## Environment
 API: `MONGO_URI DB_NAME FIREBASE_PROJECT_ID FRONTEND_URL ALLOWED_ORIGINS COACH_EMAILS TOKEN_ENCRYPTION_KEY GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET
-MICROSOFT_CLIENT_ID MICROSOFT_CLIENT_SECRET`. Local only: `FIREBASE_AUTH_EMULATOR_HOST` (the API must refuse to start with it when Render's `RENDER` variable is set).
+MICROSOFT_CLIENT_ID MICROSOFT_CLIENT_SECRET WHOOP_CLIENT_ID WHOOP_CLIENT_SECRET`. Local only: `FIREBASE_AUTH_EMULATOR_HOST` (the API must refuse to start with it when Render's `RENDER` variable is set).
 App: `VITE_API_BASE`, the existing `VITE_*` Firebase values, and local only `VITE_FIREBASE_AUTH_EMULATOR_URL`.
