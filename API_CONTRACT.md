@@ -133,7 +133,7 @@ FitnessConnection: `{provider, configured, connected, needs_reconnect, last_sync
   While false, the workouts appear only in the owner's `scope=me`, and nobody else can learn that they or the connection exist. Reconnecting keeps
   the choice; disconnecting forgets it. Turning it off takes effect at once.
 - Stored per workout: WHOOP's id, date, sport, activity name, duration and distance. Never heart rate, strain, energy or any other health data.
-- `date` is the start in the workout's own `timezone_offset`. `duration` is whole minutes, at least 1. `distance` is metres or null.
+- `date` is the start in the workout's own `timezone_offset`. `duration` is whole minutes, at least 1. `distance` is whole metres or null.
   `sport` is one of the app's (`Rowing Cycling Weights Running Walking OTHER`).
 - WHOOP's terms forbid permanent copies. So a sync replaces the copy of the last 90 days, a workout deleted in WHOOP disappears within about a day,
   and the copy is deleted when 7 days pass without a successful sync (the connection stays, and the next sync brings it back).
