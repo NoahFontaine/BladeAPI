@@ -100,9 +100,9 @@ async def show_time_again(hidden_id: str, user: CurrentUser, db: DB) -> None:
         raise HTTPException(404, "Hidden time not found")
 
 
-async def hidden_by_connection(connection_ids: set[ObjectId], db: AsyncDatabase) -> dict[ObjectId, list[dict]]:
+async def hidden_by_connection(user_ids: list[ObjectId], db: AsyncDatabase) -> dict[ObjectId, list[dict]]:
     found: dict[ObjectId, list[dict]] = {}
-    async for hidden in db.hidden_times.find({"connection_id": {"$in": list(connection_ids)}}):
+    async for hidden in db.hidden_times.find({"user_id": {"$in": user_ids}}):
         found.setdefault(hidden["connection_id"], []).append(hidden)
     return found
 
@@ -129,5 +129,5 @@ def visible_pieces(block: dict, hidden_times: list[dict]) -> list[dict]:
 
 
 def piece_id(block_id: ObjectId, start: datetime) -> ObjectId:
-    """The same on every read, and it looks like any other synced event's id (see random_id)."""
+    """The same on every read. Only the owner gets to see it."""
     return ObjectId(hashlib.sha256(block_id.binary + start.isoformat().encode()).digest()[:12])

@@ -18,7 +18,7 @@ from pymongo.errors import BulkWriteError
 
 from .auth import DB, Config, CurrentUser, can_see_squad, resolve_scope
 from .config import Settings
-from .db import MEMBER, insert_once, object_id
+from .db import MEMBER, insert_once, object_id, random_id
 from .hidden import hidden_by_connection, visible_pieces
 from .models import (
     BUSY,
@@ -92,6 +92,8 @@ async def list_events(
         ]
     }
     events = await db.events.find(owned | overlaps).to_list()
+    # Before the busy times: a disconnect deletes them in the other order, so nothing hidden can show in between.
+    hidden = await hidden_by_connection(list(names), db)
     blocks = await db.calendar_connections.aggregate(
         [
             {"$match": owned},
@@ -105,14 +107,17 @@ async def list_events(
         ]
     )
     synced = [SYNCED | block async for block in blocks]
-    hidden = await hidden_by_connection({block["connection_id"] for block in synced}, db)
 
     def in_range(event: dict) -> bool:
         first, last = (local_start, local_end) if event["all_day"] else (start, end)
         return event["start"] < last and event["end"] > first
 
     for block in synced:
-        events += filter(in_range, visible_pieces(block, hidden.get(block["connection_id"], [])))
+        pieces = filter(in_range, visible_pieces(block, hidden.get(block["connection_id"], [])))
+        if block["user_id"] != user["_id"]:
+            # A new id every time, so nobody can follow someone else's event and notice that it was hidden.
+            pieces = (piece | {"_id": random_id()} for piece in pieces)
+        events += pieces
     events.sort(key=lambda e: (e["start"], e["_id"]))
     return [event_out(e, names[e["user_id"]], user) for e in events]
 
@@ -191,7 +196,7 @@ async def delete_event(event_id: str, user: CurrentUser, db: DB, settings: Confi
 
 
 async def editable_event(event_id: str, user: dict, db: DB, settings: Settings) -> dict:
-    event = await find_event(object_id(event_id), db)
+    event = await find_event(object_id(event_id), user, db)
     if event is None:
         raise HTTPException(404, "Event not found")
     if event["user_id"] != user["_id"]:
@@ -204,17 +209,14 @@ async def editable_event(event_id: str, user: dict, db: DB, settings: Settings) 
     return event
 
 
-async def find_event(event_id: ObjectId, db: DB) -> dict | None:
-    """Finds synced events only as they are shown, so a hidden one is as absent as one that never existed."""
+async def find_event(event_id: ObjectId, user: dict, db: DB) -> dict | None:
+    """Finds manual and imported events of anyone, but synced ones only of `user`, and only as they are shown."""
     if event := await db.events.find_one({"_id": event_id}):
         return event
-    with_hidden = await db.hidden_times.distinct("connection_id")
-    candidates = {"$or": [{"busy._id": event_id}, {"_id": {"$in": with_hidden}}]}
-    connections = await db.calendar_connections.find(candidates, {"user_id": 1, "provider": 1, "busy": 1}).to_list()
-    hidden = await hidden_by_connection({c["_id"] for c in connections}, db)
-    for connection in connections:
+    hidden = await hidden_by_connection([user["_id"]], db)
+    async for connection in db.calendar_connections.find({"user_id": user["_id"]}, {"provider": 1, "busy": 1}):
         for block in connection["busy"]:
             for piece in visible_pieces(block, hidden.get(connection["_id"], [])):
                 if piece["_id"] == event_id:
-                    return SYNCED | piece | {"user_id": connection["user_id"], "source": connection["provider"]}
+                    return SYNCED | piece | {"user_id": user["_id"], "source": connection["provider"]}
     return None

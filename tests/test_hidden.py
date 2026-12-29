@@ -10,6 +10,7 @@ from conftest import SOME_ID, Person
 from fakes import FakeClock, calendar_app
 from fastapi.testclient import TestClient
 
+from blades import events as event_routes
 from blades import hidden
 from blades.providers import Google
 
@@ -217,15 +218,13 @@ def test_without_a_calendar(alice):
     assert alice("DELETE", f"/hidden-times/{SOME_ID}").status_code == 404
 
 
-def test_piece_ids_are_unique_and_stable(alice, person):
-    mate = person("mate", "M1")
+def test_the_owners_ids_are_unique_and_stable(alice):
     give_calendar(alice, timed(9, 17), timed(18, 22))
     for start in (10, 12, 14, 19):
         hide(alice, start, start + 1)
     first = events(alice)
     assert len(first) == len({e["id"] for e in first}) == 6
     assert events(alice) == first
-    assert [e["id"] for e in events(mate, "squad")] == [e["id"] for e in first]
     # Also when only part of the block is asked for
     late = events(alice, **{"from": at(16), "to": at(17)})
     assert [e["id"] for e in late] == [first[3]["id"]]
@@ -247,30 +246,99 @@ def test_pieces_outside_the_range_are_left_out(alice):
 
 
 def test_others_cannot_tell(alice, person):
-    mate, stranger, coach = person("mate", "M1"), person("stranger", "W1"), person("coach")
+    """Hiding looks exactly like the owner deleting or moving something in their calendar."""
+    mate, coach = person("mate", "M1"), person("coach")
+    give_calendar(alice, timed(9, 17), timed(18, 19), whole_days(20, 25))
+    viewers = [(mate, "me"), (mate, "squad"), (coach, "squad"), (coach, "all")]
+    used = set()
+
+    def seen(expected):
+        """Every response has these times and nothing else that depends on what is hidden."""
+        for viewer, scope in viewers:
+            found = events(viewer, scope, squad="M1")
+            if scope == "me":
+                assert found == []
+                continue
+            ids = [e["id"] for e in found]
+            assert len(set(ids)) == len(ids) == len(expected)
+            assert not used & set(ids), "an id was used twice"
+            used.update(ids)
+            assert all(ObjectId.is_valid(i) for i in ids)
+            assert [e | {"id": ""} for e in found] == [
+                {
+                    "id": "",
+                    "user": {"id": alice.id, "name": "Alice"},
+                    "title": "Busy",
+                    "notes": None,
+                    "start": start,
+                    "end": end,
+                    "all_day": len(start) == 10,
+                    "source": "google",
+                    "editable": False,
+                }
+                for start, end in expected
+            ]
+            # No id works afterwards, whether its event is whole, split, hidden or shown again
+            for event_id in ids:
+                for method in ("PATCH", "DELETE"):
+                    response = viewer(method, f"/events/{event_id}", json={})
+                    assert (response.status_code, response.json()) == (404, {"detail": "Event not found"})
+
+    trip = date(20), date(25)
+    everything = [(at(9), at(17)), (at(18), at(19)), trip]
+    seen(everything)
+    seen(everything)
+    own = events(alice)
+    records = [hide(alice, 18, 19).json()]
+    seen([(at(9), at(17)), trip])
+    records.append(hide(alice, 12, 13).json())
+    seen([(at(9), at(12)), (at(13), at(17)), trip])
+    records.append(hide(alice, 21, 22, all_day=True).json())
+    seen([(at(9), at(12)), (at(13), at(17)), (date(20), date(21)), (date(22), date(25))])
+    # Nor do the owner's own ids tell others anything
+    for event in own + events(alice):
+        for viewer in (mate, coach):
+            for method in ("PATCH", "DELETE"):
+                assert viewer(method, f"/events/{event['id']}", json={}).status_code == 404
+    assert hidden_times(mate) == hidden_times(coach) == []
+    for record in records:
+        alice("DELETE", f"/hidden-times/{record['id']}")
+    seen(everything)
+    assert events(alice) == own
+
+
+def test_owner_cannot_edit_synced_events(alice):
     give_calendar(alice, timed(9, 17), timed(18, 19))
     gone = events(alice)[1]["id"]
     hide(alice, 12, 13)
     hide(alice, 18, 19)
-    fields = {"id", "user", "title", "notes", "start", "end", "all_day", "source", "editable"}
-    for viewer, scope in ((mate, "squad"), (coach, "all")):
-        seen = events(viewer, scope)
-        assert len(seen) == 2
-        for event in seen:
-            assert set(event) == fields
-            assert (event["title"], event["notes"], event["editable"]) == ("Busy", None, False)
-        # Both pieces of the split block answer alike, and the hidden block like one that never existed
-        for method in ("PATCH", "DELETE"):
-            replies = [viewer(method, f"/events/{i}", json={}) for i in [e["id"] for e in seen] + [gone, SOME_ID]]
-            assert [r.status_code for r in replies] == [403, 403, 404, 404]
-            assert replies[0].text == replies[1].text and replies[2].text == replies[3].text
-        assert hidden_times(viewer) == []
-    for event in events(alice):
-        assert alice("PATCH", f"/events/{event['id']}", json={"title": "x"}).status_code == 403
-        assert alice("DELETE", f"/events/{event['id']}").status_code == 403
-        assert stranger("DELETE", f"/events/{event['id']}").status_code == 404
-    assert alice("DELETE", f"/events/{gone}").status_code == 404
-    assert len(events(alice)) == 2
+    whole = events(alice)
+    assert len(whole) == 2
+    for method in ("PATCH", "DELETE"):
+        for event in whole:
+            assert alice(method, f"/events/{event['id']}", json={"title": "x"}).status_code == 403
+        assert alice(method, f"/events/{gone}", json={"title": "x"}).status_code == 404
+    assert events(alice) == whole
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_disconnect_while_events_are_read(alice, person, monkeypatch, moment):
+    """Whichever is read first, a disconnect between the two reads must not show what was hidden."""
+    mate = person("mate", "M1")
+    give_calendar(alice, timed(9, 10))
+    hide(alice, 9, 10)
+    real = event_routes.hidden_by_connection
+
+    async def racing(*args):
+        if moment == "before":
+            await anyio.to_thread.run_sync(disconnect, alice)
+        result = await real(*args)
+        if moment == "after":
+            await anyio.to_thread.run_sync(disconnect, alice)
+        return result
+
+    monkeypatch.setattr(event_routes, "hidden_by_connection", racing)
+    assert events(mate, "squad") == []
 
 
 def disconnect(person):
@@ -411,17 +479,6 @@ def test_stays_hidden_after_syncs(synced, clock, calendar):
     assert shown(synced, clock) == []
 
 
-def test_ids_of_synced_blocks_do_not_count_up(synced, clock, calendar):
-    """Otherwise a missing number would tell others that something was hidden."""
-    hour = clock.now()
-    calendar.blocks = [(hour + timedelta(hours=2 * n), hour + timedelta(hours=2 * n + 1)) for n in range(20)]
-    sync(synced, clock)
-    hide_exactly(synced, (hour + timedelta(minutes=10), hour + timedelta(minutes=20)))  # makes an extra piece
-    span = {"from": hour.isoformat(), "to": (hour + timedelta(days=9)).isoformat()}
-    found = [e["id"] for e in events(synced, **span)]
-    assert len({i[:8] for i in found}) == len(found) == 21
-
-
 def test_expires_only_when_it_cannot_matter_any_more(synced, clock, calendar, db):
     block = (clock.now() + timedelta(hours=1), clock.now() + timedelta(hours=2))
     calendar.blocks = [block]
@@ -457,6 +514,44 @@ def test_expiry_waits_until_it_left_the_window(synced, clock, calendar, db):
     for later, expected in ((timedelta(days=7, hours=12), 0), (timedelta(days=1), 1)):
         sync(synced, clock, seconds=later.total_seconds())
         assert db.hidden_times.count_documents({"expires_at": {"$exists": True}}) == expected
+
+
+def test_expiry_of_all_day_hides(settings, google, db, clock):
+    """Dates have no time zone, so the provider can still send a day that has ended in UTC."""
+    clock.time = clock.time.replace(hour=0, minute=0, second=0)
+    day = clock.time
+    calendar = {"value": []}
+
+    def outlook(request):
+        if request.url.host == "graph.microsoft.com":
+            return httpx.Response(200, json=calendar)
+        return httpx.Response(200, json={"access_token": "a", "refresh_token": "r"})
+
+    def graph(time):
+        return {"dateTime": time.strftime("%Y-%m-%dT%H:%M:%S"), "timeZone": "UTC"}
+
+    trip = {"isAllDay": True, "showAs": "oof", "start": graph(day), "end": graph(day + timedelta(days=1))}
+    calendar["value"] = [trip]
+    with TestClient(calendar_app(settings, google, clock, outlook=outlook)) as client:
+        client.db = db
+        alice = Person(client, "alice")
+        url = alice("POST", "/calendar/outlook/connect").json()["connect_url"]
+        state = parse_qs(urlsplit(url).query)["state"][0]
+        alice("POST", "/calendar/outlook/complete", json={"code": "c", "state": state})
+        dates = {"start": str(day.date()), "end": str((day + timedelta(days=1)).date())}
+        body = {"provider": "outlook", "all_day": True} | dates
+        assert alice("POST", "/hidden-times", json=body).status_code == 201
+
+        def state_after(**days):
+            clock.time = day + timedelta(days=1, **days)  # counted from the end of the day
+            assert alice("POST", "/calendar/outlook/sync").status_code == 200
+            assert shown(alice, clock) == []
+            return "expires_at" in db.hidden_times.find_one()
+
+        assert state_after(hours=7 * 24 + 12) is False  # a day that ended late, in a western time zone
+        assert state_after(hours=8 * 24 + 1) is False  # still sent, so still needed
+        calendar["value"] = []
+        assert state_after(hours=8 * 24 + 2) is True
 
 
 def test_indexes(db, client):

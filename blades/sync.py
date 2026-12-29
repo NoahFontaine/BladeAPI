@@ -9,7 +9,6 @@ and the connection are still the same, so a sync cannot bring back a disconnecte
 import asyncio
 import logging
 import random
-import secrets
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -23,7 +22,7 @@ from pymongo.errors import PyMongoError
 
 from .clock import Clock
 from .config import Settings
-from .db import MEMBER
+from .db import MEMBER, random_id
 from .hidden import affects
 from .providers import AccessRevoked, Provider, ProviderError, Tokens
 
@@ -42,11 +41,6 @@ LEASE = timedelta(seconds=60)  # longer than a sync can take; only matters if th
 class Result:
     connection: dict | None  # as it is now; None if disconnected
     error: str | None = None
-
-
-def random_id() -> ObjectId:
-    """Ordinary ids count up, so a gap would tell others that a synced time was hidden."""
-    return ObjectId(secrets.token_bytes(12))
 
 
 def not_after(now: datetime) -> dict:

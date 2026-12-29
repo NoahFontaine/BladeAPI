@@ -433,9 +433,10 @@ def test_synced_events_are_read_only_and_follow_the_squad(client, alice):
     [event] = events(mate, "squad")
     assert (event["title"], event["source"], event["editable"]) == ("Busy", "google", False)
     assert events(stranger, "squad") == events(mate) == []
-    for viewer, code in ((alice, 403), (mate, 403), (stranger, 404)):
-        assert viewer("PATCH", f"/events/{event['id']}", json={"title": "x"}).status_code == code
-        assert viewer("DELETE", f"/events/{event['id']}").status_code == code
+    [own] = events(alice)
+    for viewer, event_id, code in ((alice, own["id"], 403), (mate, own["id"], 404), (mate, event["id"], 404)):
+        assert viewer("PATCH", f"/events/{event_id}", json={"title": "x"}).status_code == code
+        assert viewer("DELETE", f"/events/{event_id}").status_code == code
     alice("PATCH", "/me", json={"squad": "W1"})
     assert events(mate, "squad") == []
     assert len(events(stranger, "squad")) == 1

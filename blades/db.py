@@ -1,3 +1,5 @@
+import secrets
+
 from bson import ObjectId
 from fastapi import HTTPException
 from pymongo.asynchronous.collection import AsyncCollection
@@ -64,6 +66,11 @@ async def delete_connections(db: AsyncDatabase, owner: dict) -> None:
     used = await db.hidden_times.distinct("connection_id", owner)
     alive = await db.calendar_connections.distinct("_id", {"_id": {"$in": used}})
     await db.hidden_times.delete_many({"connection_id": {"$in": [i for i in used if i not in alive]}})
+
+
+def random_id() -> ObjectId:
+    """Unlike ordinary ids, this one reveals neither when it was made nor what was made before it."""
+    return ObjectId(secrets.token_bytes(12))
 
 
 def object_id(value: str) -> ObjectId:
