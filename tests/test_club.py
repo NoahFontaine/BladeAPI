@@ -199,10 +199,10 @@ def test_removed_member(coach, person, db):
         assert mate("DELETE", url).status_code == coach("DELETE", url).status_code == 404
     assert coach("DELETE", f"/users/{alice.id}/membership").status_code == 404
 
-    # Their own data was kept and is there again when they come back
+    # Their own data, though not their synced calendar, was kept and is there again when they come back
     assert join(alice, invite(coach)).status_code == 200
     assert [w["id"] for w in alice.workouts()] == [workout]
-    assert len(alice("GET", f"/events?{RANGE}").json()) == 2
+    assert [e["id"] for e in alice("GET", f"/events?{RANGE}").json()] == [event]
 
 
 def test_removed_promoted_coach(coach, person):

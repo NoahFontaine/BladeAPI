@@ -1,6 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
 
+import anyio
 import pytest
+
+from blades import events
 
 JANUARY = {"from": "2026-01-01T00:00:00Z", "to": "2026-02-01T00:00:00Z"}
 TIMED = {"title": "Dentist", "notes": "secret", "start": "2026-01-10T09:00:00Z", "end": "2026-01-10T10:00:00Z", "all_day": False}
@@ -239,3 +242,37 @@ def test_concurrent_imports_do_not_duplicate(person):
     assert len(listed(alice)) == 100
     assert sum(r["imported"] for r in results) == 100
     assert sum(r["updated"] for r in results) == 700
+
+
+def before_saving(monkeypatch, action):
+    """Run `action` after a PATCH has read the event and before it writes."""
+    real = events.editable_event
+
+    async def read_then_act(*args):
+        event = await real(*args)
+        monkeypatch.setattr(events, "editable_event", real)
+        await anyio.to_thread.run_sync(action)
+        return event
+
+    monkeypatch.setattr(events, "editable_event", read_then_act)
+
+
+def test_simultaneous_edits_of_different_fields_are_both_kept(person, monkeypatch):
+    alice = person("alice")
+    url = f"/events/{add(alice)['id']}"
+    notes_and_end = {"notes": "new notes", "end": "2026-01-10T12:00:00Z"}
+    before_saving(monkeypatch, lambda: alice("PATCH", url, json=notes_and_end))
+    response = alice("PATCH", url, json={"title": "New title"})
+    assert response.status_code == 200
+    assert response.json() == listed(alice)[0]
+    assert response.json().items() >= (notes_and_end | {"title": "New title"}).items()
+
+
+def test_simultaneous_time_edits_conflict(person, monkeypatch):
+    alice = person("alice")
+    url = f"/events/{add(alice)['id']}"  # 9:00 to 10:00
+    before_saving(monkeypatch, lambda: alice("PATCH", url, json={"end": "2026-01-10T09:30:00Z"}))
+    # Valid against the old end, but not against the new one
+    assert alice("PATCH", url, json={"start": "2026-01-10T09:45:00Z"}).status_code == 409
+    [event] = listed(alice)
+    assert (event["start"], event["end"]) == ("2026-01-10T09:00:00Z", "2026-01-10T09:30:00Z")

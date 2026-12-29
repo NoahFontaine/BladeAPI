@@ -19,6 +19,7 @@ from pymongo.errors import DuplicateKeyError
 
 from .auth import DB, Config, CurrentUser
 from .config import Settings
+from .db import MEMBER
 from .events import time_out
 from .providers import AccessRevoked, Provider, ProviderError, Tokens
 
@@ -118,6 +119,9 @@ async def complete(
         raise HTTPException(502, str(error)) from None
 
     connection = await save_connection(db, settings, user["_id"], provider, tokens)
+    if not await db.users.count_documents(MEMBER | {"_id": user["_id"]}):  # removed by a coach meanwhile
+        await db.calendar_connections.delete_many({"user_id": user["_id"]})
+        raise HTTPException(403, "You are no longer a member of this club")
     # The calendar is connected now, so a failed first sync is reported in last_error, not as a failed request.
     connection, _ = await sync(db, settings, calendar, connection, tokens)
     return connection_out(provider, True, connection)
@@ -176,20 +180,22 @@ async def sync(
 ) -> tuple[dict | None, str | None]:
     """Fetch the busy times and store them. Returns the current connection (None if disconnected) and any error.
 
+    If the user disconnected or reconnected meanwhile, nothing is stored and there is no error to report.
+
     `tokens` are the ones just received while connecting; otherwise the stored refresh token is used.
     """
 
-    async def save(changes: dict) -> dict | None:
-        # Matches nothing if the user disconnected or reconnected since this sync started.
+    async def save(changes: dict, error: str | None = None) -> tuple[dict | None, str | None]:
         saved = await db.calendar_connections.find_one_and_update(
             {"_id": connection["_id"], "grant": connection["grant"]},
             {"$set": changes},
             projection={"busy": 0},
             return_document=ReturnDocument.AFTER,
         )
-        return saved or await db.calendar_connections.find_one(
-            {"user_id": connection["user_id"], "provider": connection["provider"]}, {"busy": 0}
-        )
+        if saved:
+            return saved, error
+        key = {"user_id": connection["user_id"], "provider": connection["provider"]}
+        return await db.calendar_connections.find_one(key, {"busy": 0}), None
 
     try:
         if tokens is None:
@@ -199,12 +205,12 @@ async def sync(
         now = datetime.now(UTC)
         blocks = await calendar.busy(tokens.access, now - DAYS_BACK, now + DAYS_AHEAD)
     except AccessRevoked:
-        return await save({"needs_reconnect": True, "last_error": RECONNECT}), RECONNECT
+        return await save({"needs_reconnect": True, "last_error": RECONNECT}, RECONNECT)
     except ProviderError as error:
-        return await save({"last_error": str(error)}), str(error)
+        return await save({"last_error": str(error)}, str(error))
 
     busy = [{"_id": ObjectId(), "start": start, "end": end} for start, end in blocks]
-    return await save({"busy": busy, "last_synced_at": now, "last_error": None, "needs_reconnect": False}), None
+    return await save({"busy": busy, "last_synced_at": now, "last_error": None, "needs_reconnect": False})
 
 
 def encrypt(settings: Settings, token: str) -> str:

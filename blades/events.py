@@ -156,10 +156,16 @@ async def patch_event(
     except ValidationError as error:
         raise RequestValidationError([e | {"loc": ("body", *e["loc"])} for e in error.errors()]) from None
 
-    # Only if the times are still the ones just checked, so two edits cannot combine into end < start.
-    unchanged = {field: event[field] for field in ("_id", "user_id", "start", "end", "all_day")}
+    # Save only what was sent, so edits of different fields in two tabs are both kept.
+    changes = {field: merged[field] for field in changes}
+    if not changes:
+        return event_out(event, user["name"], user)
+    unchanged = {"_id": event["_id"], "user_id": event["user_id"]}
+    if changes.keys() & {"start", "end", "all_day"}:
+        # The times must still be the ones just checked, so two edits cannot combine into end < start.
+        unchanged |= {field: event[field] for field in ("start", "end", "all_day")}
     updated = await db.events.find_one_and_update(
-        unchanged, {"$set": merged}, return_document=ReturnDocument.AFTER
+        unchanged, {"$set": changes}, return_document=ReturnDocument.AFTER
     )
     if updated is None:
         raise HTTPException(409, "This event was changed at the same time, reload and try again")

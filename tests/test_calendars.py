@@ -33,7 +33,7 @@ class FakeCalendar:
         self.token = (200, {"access_token": "access-1", "refresh_token": "refresh-1", "scope": Google.SCOPE})
         self.refreshed = (200, {"access_token": "access-1", "scope": Google.SCOPE})
         self.set_busy((iso(hours=1), iso(hours=2)))
-        self.during_fetch = lambda: None
+        self.during_exchange = self.during_refresh = self.during_fetch = lambda: None
 
     def set_busy(self, *blocks):
         busy = [{"start": start, "end": end} for start, end in blocks]
@@ -47,7 +47,9 @@ class FakeCalendar:
         if url == Google.TOKEN_URL:
             form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
             self.requests.append((url, form))
-            status, body = self.token if form["grant_type"] == "authorization_code" else self.refreshed
+            connecting = form["grant_type"] == "authorization_code"
+            await anyio.to_thread.run_sync(self.during_exchange if connecting else self.during_refresh)
+            status, body = self.token if connecting else self.refreshed
         else:
             assert url == Google.FREEBUSY_URL
             assert request.headers["authorization"] == "Bearer access-1"
@@ -433,3 +435,56 @@ def test_outlook_is_not_configured_yet(alice):
     assert alice("POST", "/calendar/outlook/sync").status_code == 503
     assert alice("DELETE", "/calendar/outlook").status_code == 204
     assert alice("POST", "/calendar/yahoo/connect").status_code == 422
+
+
+def test_revoked_sync_during_a_reconnect_returns_the_new_connection(alice, calendar, db):
+    connect(alice)
+    calendar.refreshed = (400, {"error": "invalid_grant"})
+    calendar.during_refresh = lambda: connect(alice)
+    response = sync(alice, db)
+    assert response.status_code == 200
+    assert response.json() == status(alice)
+    assert (response.json()["needs_reconnect"], response.json()["last_error"]) == (False, None)
+
+
+def test_synced_events_in_a_narrow_range(alice, calendar):
+    calendar.set_busy(*((iso(hours=h), iso(hours=h + 1)) for h in (1, 2, 3, 4)))
+    connect(alice)
+
+    def found(start, end):
+        events = alice("GET", "/events", params={"from": iso(**start), "to": iso(**end)}).json()
+        return [event["start"] for event in events]
+
+    # The blocks that end at the start or start at the end of the range only touch it
+    assert found({"hours": 2}, {"hours": 4}) == [iso(hours=2), iso(hours=3)]
+    assert found({"minutes": 150}, {"minutes": 151}) == [iso(hours=2)]
+    assert found({"minutes": 179}, {"minutes": 181}) == [iso(hours=2), iso(hours=3)]
+    assert found({"hours": 5}, {"hours": 9}) == found({"hours": -3}, {"hours": 1}) == []
+
+
+def remove(client, person):
+    coach = Person(client, "coach")
+    assert coach("DELETE", f"/users/{person.id}/membership").status_code == 204
+
+
+def test_removing_a_member_deletes_their_connections(client, alice, db):
+    bob = Person(client, "bob")
+    connect(alice)
+    connect(bob)
+    remove(client, alice)
+    assert [str(c["user_id"]) for c in db.calendar_connections.find()] == [bob.id]
+
+
+def test_removal_during_a_sync(client, alice, calendar, db):
+    connect(alice)
+    calendar.during_fetch = lambda: remove(client, alice)
+    assert sync(alice, db).status_code == 404
+    assert db.calendar_connections.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("moment", ["during_exchange", "during_fetch"])
+def test_removal_during_a_connect(client, alice, calendar, db, moment):
+    setattr(calendar, moment, lambda: remove(client, alice))
+    response = complete(alice, start(alice))
+    assert response.status_code == 403 or response.json()["connected"] is False
+    assert db.calendar_connections.count_documents({}) == 0

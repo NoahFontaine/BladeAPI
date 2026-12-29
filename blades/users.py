@@ -107,7 +107,10 @@ async def remove_member(user_id: str, coach: Coach, db: DB, settings: Config) ->
         raise HTTPException(409, "You cannot remove yourself")
     if is_listed_coach(await find_member(target_id, db), settings):
         raise HTTPException(409, "This coach is set in COACH_EMAILS and has to be removed there")
+    # In this order: a calendar connect in progress checks membership after it saves (see calendars.py),
+    # so either it notices the removal or its connection is deleted here.
     await update_member(target_id, {"member": False, "promoted": False, "squad": None}, db)
+    await db.calendar_connections.delete_many({"user_id": target_id})
 
 
 async def find_member(user_id: ObjectId, db: DB) -> dict:
