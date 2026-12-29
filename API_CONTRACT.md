@@ -53,7 +53,8 @@ User: `{id, name, email, email_verified, squad, role, member, photo_url}`
 ## Workouts
 Workout: `{id, user: {id, name}, squad, date, sport, type, duration, intensity, distance, notes, source, activity_name}`
 - `source`: `manual | whoop`. For a WHOOP workout `type`, `intensity` and `notes` are null, `activity_name` is WHOOP's own name for it (null for manual
-  ones), and `DELETE /workouts/{id}` is a 403 for the owner: it is removed by hiding, see Fitness connections.
+  ones), and `DELETE /workouts/{id}` is a 403 for the owner and a 404 for
+  everyone else: it is removed by hiding, see Fitness connections.
 - `date` is `YYYY-MM-DD`, `duration` whole minutes > 0, `distance` metres >= 0 or null. `squad` is copied from the user when created.
 - `GET /workouts?scope=me|squad|all&squad=M1&limit=500` -> [Workout], newest first. `scope` defaults to `me`; `limit` max 1000.
   `all` is coach only (403 otherwise). A coach may use `scope=squad&squad=X`; an athlete's `squad` parameter is ignored.
@@ -132,7 +133,7 @@ FitnessConnection: `{provider, configured, connected, needs_reconnect, last_sync
 - `PATCH /fitness/{provider}` `{shared}` -> FitnessConnection. **`shared` is false until the user turns it on.** WHOOP's terms require explicit opt-in.
   While false, the workouts appear only in the owner's `scope=me`, and nobody else can learn that they or the connection exist. Reconnecting keeps
   the choice; disconnecting forgets it. Turning it off takes effect at once.
-- Stored per workout: WHOOP's id, date, sport, activity name, duration and distance. Never heart rate, strain, energy or any other health data.
+- Stored per workout: our own id (a salted hash of WHOOP's), date, sport, activity name, duration and distance. Never heart rate, strain, energy or any other health data.
 - `date` is the start in the workout's own `timezone_offset`. `duration` is whole minutes, at least 1. `distance` is whole metres or null.
   `sport` is one of the app's (`Rowing Cycling Weights Running Walking OTHER`).
 - WHOOP's terms forbid permanent copies. So a sync replaces the copy of the last 90 days, a workout deleted in WHOOP disappears within about a day,
