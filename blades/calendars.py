@@ -5,6 +5,7 @@ status, and the synced busy times in `busy`. A sync therefore swaps all of them 
 write: it cannot half-finish, duplicate, or outlive a disconnect. The syncing itself is in sync.py.
 """
 
+import asyncio
 import hashlib
 import secrets
 from datetime import datetime, timedelta
@@ -29,6 +30,8 @@ ProviderName = Literal["google", "outlook"]
 STATE_LIFETIME = timedelta(minutes=10)
 SYNC_GAP = timedelta(seconds=60)
 MAX_WAIT = timedelta(seconds=30)  # for another sync of the same calendar
+FAILURE_PAUSE = timedelta(seconds=15)
+EXCHANGE_TIMEOUT = 15  # seconds
 
 
 class ConnectionOut(BaseModel):
@@ -111,13 +114,16 @@ async def complete(
     if state is None:
         raise HTTPException(400, "This calendar link has expired or was already used. Connect again")
     try:
-        tokens = await calendar.exchange(body.code)
+        async with asyncio.timeout(EXCHANGE_TIMEOUT):
+            tokens = await calendar.exchange(body.code)
     except ConsentRequired as error:
         raise HTTPException(502, str(error)) from None
     except AccessRevoked:
         raise HTTPException(400, "This calendar link has expired or was already used. Connect again") from None
     except ProviderError as error:
         raise HTTPException(502, str(error)) from None
+    except TimeoutError:
+        raise HTTPException(502, "The calendar took too long to answer. Connect again") from None
 
     connection = await save_connection(db, settings, user["_id"], provider, tokens, now)
     if not await db.users.count_documents(MEMBER | {"_id": user["_id"]}):  # removed by a coach meanwhile
@@ -137,6 +143,7 @@ async def save_connection(
             "grant": ObjectId(),  # tells syncs that started before a reconnect to give up
             "needs_reconnect": False,
             "last_error": None,
+            "last_failed_at": None,
             "failures": 0,
             "blocked_until": None,
             "next_sync_at": now + INTERVAL,  # the first sync follows right away and sets it again
@@ -175,10 +182,14 @@ async def sync_now(provider: ProviderName, request: Request, user: CurrentUser, 
         blocked_until = connection.get("blocked_until")
         if blocked_until and now < blocked_until:  # the provider asked us to wait
             raise HTTPException(502, connection["last_error"])
+        # Not again right after a failure. This is also how requests that waited learn that the sync failed.
+        failed_at = connection.get("last_failed_at")
+        if failed_at and now - failed_at < FAILURE_PAUSE:
+            raise HTTPException(502, connection["last_error"])
 
         if result := await syncer.run(connection):
             break
-        # Another sync of this calendar is running, so its result will do.
+        # Another sync of this calendar is running, so its result will do, good or bad.
         if now >= give_up_at:
             return connection_out(provider, True, connection)
         await clock.sleep(0.5)

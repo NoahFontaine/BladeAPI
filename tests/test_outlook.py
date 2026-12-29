@@ -7,8 +7,10 @@ import pytest
 from conftest import Person
 from fakes import calendar_app
 from fastapi.testclient import TestClient
+from pymongo.errors import AutoReconnect
 
 from blades.providers import Outlook
+from blades.sync import Syncer
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 DAY = NOW.replace(hour=0, minute=0, second=0)
@@ -93,7 +95,7 @@ def connect(person):
 
 
 def sync(person, db):
-    db.calendar_connections.update_many({}, {"$set": {"last_synced_at": NOW - timedelta(minutes=5)}})
+    db.calendar_connections.update_many({}, {"$set": {"last_synced_at": NOW - timedelta(minutes=5), "last_failed_at": None}})
     return person("POST", "/calendar/outlook/sync")
 
 
@@ -208,6 +210,27 @@ def test_rotated_refresh_tokens_are_stored_every_time(alice, microsoft, db, capl
     stored = str(list(db.calendar_connections.find()))
     for secret in ("refresh-", "access-1", "client-secret", "the-code"):
         assert secret not in stored + caplog.text
+
+
+def test_a_new_token_lost_before_saving_does_no_harm(alice, microsoft, db, monkeypatch):
+    """Microsoft keeps the old token valid, so the next sync can still use it."""
+    connect(alice)
+    save = Syncer._save
+
+    async def database_down(self, connection, changes):
+        if "refresh_token" in changes:
+            raise AutoReconnect
+        return await save(self, connection, changes)
+
+    monkeypatch.setattr(Syncer, "_save", database_down)
+    assert sync(alice, db).status_code == 500
+    assert hours(alice) == [1]
+    monkeypatch.setattr(Syncer, "_save", save)
+    microsoft.reply(page(event(3, 4)))
+    assert sync(alice, db).json()["last_error"] is None
+    assert hours(alice) == [3]
+    sync(alice, db)
+    assert [f["refresh_token"] for f in microsoft.forms[1:]] == ["refresh-1", "refresh-1", "refresh-3"]
 
 
 APPROVAL = [

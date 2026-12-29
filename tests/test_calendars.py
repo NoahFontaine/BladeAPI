@@ -13,6 +13,7 @@ from cryptography.fernet import Fernet
 from fakes import calendar_app
 from fastapi.testclient import TestClient
 
+from blades import calendars
 from blades.providers import Google
 
 NOW = datetime.now(UTC).replace(microsecond=0)
@@ -108,7 +109,7 @@ def times(person):
 
 def sync(person, db):
     """Sync as if the last one was a while ago."""
-    db.calendar_connections.update_many({}, {"$set": {"last_synced_at": NOW - timedelta(minutes=5)}})
+    db.calendar_connections.update_many({}, {"$set": {"last_synced_at": NOW - timedelta(minutes=5), "last_failed_at": None}})
     return person("POST", "/calendar/google/sync")
 
 
@@ -237,13 +238,13 @@ def test_code_exchange_failures(alice, calendar):
     assert complete(alice, start(alice)).status_code == 502
 
 
-def test_failed_first_sync_still_connects(alice, calendar):
+def test_failed_first_sync_still_connects(alice, calendar, db):
     calendar.freebusy = (503, {})
     connection = connect(alice)
     assert (connection["connected"], connection["last_synced_at"]) == (True, None)
     assert "503" in connection["last_error"]
     calendar.set_busy((iso(hours=1), iso(hours=2)))
-    assert alice("POST", "/calendar/google/sync").json()["last_error"] is None  # no 60 second wait after a failure
+    assert sync(alice, db).json()["last_error"] is None
     assert len(events(alice)) == 1
 
 
@@ -362,6 +363,27 @@ def test_simultaneous_syncs_run_once(alice, calendar, db):
     assert len({r.text for r in replies}) == 1  # the others waited for the first one's result
     assert len(calendar.requests) == 2  # one refresh and one fetch
     assert len(events(alice)) == 1
+
+
+def test_simultaneous_failing_syncs_call_the_provider_once(alice, calendar, db):
+    connect(alice)
+    db.calendar_connections.update_many({}, {"$set": {"last_synced_at": None}})
+    calendar.requests.clear()
+    calendar.freebusy = (500, {})
+    calendar.during_fetch = lambda: time.sleep(0.2)
+    with ThreadPoolExecutor(4) as pool:
+        replies = list(pool.map(lambda _: alice("POST", "/calendar/google/sync"), range(4)))
+    assert [r.status_code for r in replies] == [502] * 4
+    assert len({r.text for r in replies}) == 1
+    assert len(calendar.requests) == 2  # one refresh and one fetch
+
+
+def test_slow_code_exchange(alice, calendar, monkeypatch):
+    monkeypatch.setattr(calendars, "EXCHANGE_TIMEOUT", 0.05)
+    calendar.during_exchange = lambda: time.sleep(0.2)
+    response = complete(alice, start(alice))
+    assert (response.status_code, "too long" in response.json()["detail"]) == (502, True)
+    assert status(alice)["connected"] is False
 
 
 def test_disconnect(client, alice, db):

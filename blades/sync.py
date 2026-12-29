@@ -31,8 +31,9 @@ DAYS_BACK, DAYS_AHEAD = timedelta(days=7), timedelta(days=60)
 INTERVAL, MAX_BACKOFF = timedelta(minutes=15), timedelta(hours=6)
 TICK = 60  # seconds between looking for connections that are due
 CONCURRENCY = 4
-REFRESH_TIMEOUT, FETCH_TIMEOUT = 30, 90  # seconds
-LEASE = timedelta(seconds=180)  # longer than a sync can take; only matters if the API dies during one
+# Seconds. Together less than MAX_WAIT in calendars.py, so whoever waits for a running sync sees how it ended.
+REFRESH_TIMEOUT, FETCH_TIMEOUT = 10, 18
+LEASE = timedelta(seconds=60)  # longer than a sync can take; only matters if the API dies during one
 
 
 @dataclass
@@ -61,15 +62,16 @@ class Syncer:
         self._clock = clock
         self._rng = rng
 
-    async def run(self, connection: dict, tokens: Tokens | None = None, only_if_due: bool = False) -> Result | None:
+    async def run(self, connection: dict, tokens: Tokens | None = None, automatic: bool = False) -> Result | None:
         """Sync one connection. Returns None if another sync has the lease.
 
         `tokens` are the ones just received while connecting; otherwise the stored refresh token is used.
+        An automatic sync runs only if it is due, and only its failures make the next ones wait longer.
         """
         now = self._clock.now()
         lease = ObjectId()
         query = {"_id": connection["_id"], "grant": connection["grant"], "lease_until": not_after(now)}
-        if only_if_due:
+        if automatic:
             query |= {"next_sync_at": not_after(now), "needs_reconnect": False}
         # The document as it is now: its refresh token may be newer than the one in `connection`.
         connection = await self._db.calendar_connections.find_one_and_update(
@@ -81,16 +83,16 @@ class Syncer:
         if connection is None:
             return None
         try:
-            return await self._run(connection, tokens)
+            return await self._run(connection, tokens, automatic)
         except Exception:
             with suppress(PyMongoError):
-                await self._save(connection, self._failure(connection, "The last sync failed on our side"))
+                await self._save(connection, self._failure(connection, "The last sync failed on our side", automatic))
             raise
         finally:
             with suppress(PyMongoError):
                 await self._save(connection, {"lease": None, "lease_until": None})
 
-    async def _run(self, connection: dict, tokens: Tokens | None) -> Result:
+    async def _run(self, connection: dict, tokens: Tokens | None, automatic: bool) -> Result:
         calendar = self._providers[connection["provider"]]
         try:
             try:
@@ -105,7 +107,7 @@ class Syncer:
             except TimeoutError:
                 raise ProviderError("The calendar took too long to answer") from None
         except ProviderError as error:
-            changes = self._failure(connection, str(error), error.retry_after)
+            changes = self._failure(connection, str(error), automatic, error.retry_after)
             if isinstance(error, AccessRevoked):
                 changes["needs_reconnect"] = True
             return await self._finish(connection, changes, str(error))
@@ -114,22 +116,23 @@ class Syncer:
             "busy": [{"_id": ObjectId(), "start": s, "end": e, "all_day": all_day} for s, e, all_day in blocks],
             "last_synced_at": now,
             "last_error": None,
+            "last_failed_at": None,
             "failures": 0,
             "blocked_until": None,
             "next_sync_at": now + INTERVAL * self._jitter(),
         }
         return await self._finish(connection, success)
 
-    def _failure(self, connection: dict, error: str, retry_after: timedelta | None = None) -> dict:
+    def _failure(
+        self, connection: dict, error: str, automatic: bool, retry_after: timedelta | None = None
+    ) -> dict:
         now = self._clock.now()
-        failures = connection.get("failures", 0) + 1
-        delay = min(INTERVAL * 2 ** min(failures - 1, 10), MAX_BACKOFF) * self._jitter()
-        return {
-            "last_error": error,
-            "failures": failures,
-            "blocked_until": now + retry_after if retry_after else None,
-            "next_sync_at": now + max(delay, retry_after or delay),
-        }
+        next_sync_at = connection.get("next_sync_at") or now
+        changes = {"last_error": error, "last_failed_at": now, "blocked_until": now + retry_after if retry_after else None}
+        if automatic:
+            changes["failures"] = failures = connection.get("failures", 0) + 1
+            next_sync_at = now + min(INTERVAL * 2 ** min(failures - 1, 10), MAX_BACKOFF) * self._jitter()
+        return changes | {"next_sync_at": max(next_sync_at, now + (retry_after or timedelta(0)))}
 
     def _jitter(self) -> float:
         return 0.9 + 0.2 * self._rng()
@@ -174,7 +177,7 @@ class Syncer:
         async def one(connection: dict) -> None:
             async with slots:
                 try:
-                    await self.run(connection, only_if_due=True)
+                    await self.run(connection, automatic=True)
                 except Exception:
                     log.exception("Automatic sync of connection %s failed", connection["_id"])
 

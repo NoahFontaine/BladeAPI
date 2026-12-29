@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from blades import sync
 from blades.app import create_app
+from blades.calendars import MAX_WAIT
 from blades.providers import Google, parse_retry_after
 from blades.sync import Syncer
 
@@ -129,7 +130,7 @@ def test_syncs_about_every_15_minutes(connected, tick, clock):
 
 def test_jitter_spreads_syncs(db, settings, clock):
     now = clock.now()
-    early, late = (Syncer(db, settings, {}, clock, rng=lambda r=r: r)._failure({}, "x")["next_sync_at"] for r in (0, 1))
+    early, late = (Syncer(db, settings, {}, clock, rng=lambda r=r: r)._failure({}, "x", True)["next_sync_at"] for r in (0, 1))
     assert (early - now, late - now) == (timedelta(minutes=13.5), timedelta(minutes=16.5))
 
 
@@ -162,6 +163,45 @@ def test_backoff(connected, tick, clock, calendars, db):
     assert tick() == ["alice"]
     clock.advance(minutes=17)  # back to normal at once
     assert tick() == ["alice"]
+
+
+def test_manual_failures_do_not_delay_automatic_sync(connected, tick, clock, calendars, db):
+    alice = connected("alice")
+
+    def schedule():
+        connection = db.calendar_connections.find_one()
+        return connection["next_sync_at"].replace(tzinfo=UTC), connection["failures"]
+
+    before = schedule()
+    calendars.failing["alice"] = httpx.Response(500)
+    clock.advance(minutes=2)
+    calendars.fetched.clear()
+    for _ in range(5):
+        assert alice("POST", "/calendar/google/sync").status_code == 502
+        clock.advance(seconds=5)
+        assert alice("POST", "/calendar/google/sync").status_code == 502  # too soon to really try again
+        clock.advance(seconds=11)
+    assert calendars.fetched == ["alice"] * 5
+    assert schedule() == before
+
+    # Automatic failures count, and a manual success ends that
+    for failures in (1, 2):
+        clock.time = schedule()[0]
+        tick()
+        assert schedule()[1] == failures
+    calendars.failing.clear()
+    clock.advance(minutes=1)
+    assert alice("POST", "/calendar/google/sync").status_code == 200
+    next_sync_at, failures = schedule()
+    assert failures == 0
+    assert next_sync_at - clock.now() < timedelta(minutes=17)
+
+
+def test_a_sync_request_answers_within_a_minute():
+    longest_sync = timedelta(seconds=sync.REFRESH_TIMEOUT + sync.FETCH_TIMEOUT)
+    assert longest_sync < MAX_WAIT  # so waiting requests see the outcome
+    assert longest_sync + MAX_WAIT < timedelta(seconds=60)
+    assert longest_sync < sync.LEASE
 
 
 def test_retry_after(connected, tick, clock, calendars):
